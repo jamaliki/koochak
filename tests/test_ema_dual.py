@@ -4,6 +4,7 @@ import math
 from copy import deepcopy
 from typing import Mapping
 
+import pytest
 import torch
 
 from koochak.loop import training_loop
@@ -11,6 +12,7 @@ from koochak.utils.ema import EMA
 from koochak.utils.ema_posthoc import (
     gamma_from_srel,
     ls_coeffs_for_power_profile,
+    ls_coeffs_for_power_snapshots,
     reconstruct_dual_power_ema_state_dict,
     reconstruct_power_ema_state_dict,
 )
@@ -192,9 +194,66 @@ def test_posthoc_two_basis_coefficients_match_numerical_lstsq() -> None:
 
     basis = torch.stack([kernel(gamma1), kernel(gamma2)], dim=1)
     target = kernel(gamma_target)
-    numerical = torch.linalg.lstsq(basis, target).solution
+    (w1,) = torch.linalg.lstsq(basis[:, :1] - basis[:, 1:], target - basis[:, 1]).solution
+    numerical = torch.stack((w1, 1.0 - w1))
 
-    assert torch.allclose(analytic, numerical, atol=2e-3, rtol=2e-3)
+    assert torch.allclose(analytic, numerical, atol=5e-4, rtol=5e-4)
+
+
+def _snapshot(step: int, srel: float) -> dict:
+    return {"step_counter": step, "gamma": gamma_from_srel(srel), "shadow": {"weight": torch.ones(2)}}
+
+
+@pytest.mark.parametrize("srel", [0.30, 0.0, -0.1, 1.0 / math.sqrt(12.0), math.inf, math.nan])
+def test_invalid_srel_fails_in_training_and_reconstruction(srel: float) -> None:
+    with pytest.raises(ValueError, match="srel must be"):
+        gamma_from_srel(srel)
+    with pytest.raises(ValueError, match="srel must be"):
+        EMA(_single_weight_model(), profile="power", srel=srel)
+
+
+def test_large_step_tight_profiles_preserve_constant_weights() -> None:
+    pair = [_snapshot(500_000, srel) for srel in (0.02, 0.05)]
+    bank = [_snapshot(475_000, 0.05)] + pair
+    g1, g2 = (s["gamma"] for s in pair)
+    target = gamma_from_srel(0.03)
+    assert ls_coeffs_for_power_profile(500_000, g1, g2, g1) == (1.0, 0.0)
+    assert ls_coeffs_for_power_profile(500_000, g1, g2, g2) == (0.0, 1.0)
+    assert ls_coeffs_for_power_profile(500_000, g1, g2, target) == ls_coeffs_for_power_profile(1, g1, g2, target)
+    for result in (
+        reconstruct_dual_power_ema_state_dict(pair, step=500_000, srel_target=0.03),
+        reconstruct_power_ema_state_dict(bank, srel_target=0.03),
+    ):
+        torch.testing.assert_close(result["weight"], torch.ones(2), atol=1e-6, rtol=0)
+
+
+def test_snapshot_fit_stays_affine_with_duplicate_checkpoints() -> None:
+    snap = _snapshot(500_000, 0.05)
+    bank = [snap, deepcopy(snap), _snapshot(500_000, 0.10)]
+    target = gamma_from_srel(0.075)
+    weights = ls_coeffs_for_power_snapshots(bank, gamma_target=target)
+    w1, w2 = ls_coeffs_for_power_profile(500_000, bank[0]["gamma"], bank[2]["gamma"], target)
+    assert weights[0] + weights[1] == pytest.approx(w1, abs=1e-12)
+    assert weights[2] == pytest.approx(w2, abs=1e-12)
+    assert math.fsum(weights) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_posthoc_extrapolation_guards() -> None:
+    pair = [_snapshot(100_000, srel) for srel in (0.05, 0.10)]
+    with pytest.raises(ValueError, match="cannot extrapolate"):
+        reconstruct_dual_power_ema_state_dict(pair, step=100_000, srel_target=0.20)
+    reconstruct_dual_power_ema_state_dict(pair, step=100_000, srel_target=0.20, allow_extrapolation=True)
+
+    bank = [_snapshot(step, srel) for step in range(5_000, 100_001, 5_000) for srel in (0.05, 0.10)]
+    with pytest.raises(ValueError, match="later than the latest snapshot"):
+        reconstruct_power_ema_state_dict(bank, step=100_001, srel_target=0.075, allow_extrapolation=True)
+    with pytest.raises(ValueError, match="tighter than every snapshot"):
+        reconstruct_power_ema_state_dict(bank, srel_target=0.02)
+    with pytest.warns(RuntimeWarning, match="coefficient L1 norm"):
+        reconstruct_power_ema_state_dict(bank, srel_target=0.02, allow_extrapolation=True)
+
+    broad = reconstruct_power_ema_state_dict(bank, srel_target=0.20)
+    torch.testing.assert_close(broad["weight"], torch.ones(2), atol=1e-6, rtol=0)
 
 
 def test_training_loop_tracks_dual_power_emas_for_mlp(tmp_path) -> None:

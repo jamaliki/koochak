@@ -768,6 +768,7 @@ Koochak enforces them only when a later attempt finds durable checkpoint state.
 - Thinned EMA updates are decay-compensated by elapsed model steps. For example, `update_every: 1` uses `decay`, while `update_every: 2` uses `decay ** 2` on each EMA update. The `compensate_update_every` key is retained for config/checkpoint compatibility; compensated behavior is the implementation.
 - Dual EMA tracking is available via `train.ema.dual.enabled` plus `gamma1/gamma2` or `srel1/srel2`; both shadows are saved and restored from checkpoints.
 - For EDM2-style post-hoc EMA tuning, collect the two dual EMA states from multiple saved checkpoints and pass the flattened list to `koochak.utils.ema_posthoc.reconstruct_power_ema_state_dict(...)`. `reconstruct_dual_power_ema_state_dict(...)` remains the lightweight same-checkpoint two-shadow helper.
+- Both reconstruction helpers fit coefficients that sum to one. The same-checkpoint helper rejects targets outside the two tracked profiles. A snapshot bank can fit broader profiles, but rejects targets tighter than every snapshot. Pass `allow_extrapolation=True` to opt in to either fit. A bank always rejects steps after its latest EMA update and warns if the coefficient L1 norm exceeds 3 or relative L2 kernel error exceeds 10%. Relative standard deviations must lie in `(0, 1/sqrt(12))`.
 - EMA state is serialized alongside the model (and matches state-dict prefixes automatically) so resumes and manual loads stay seamless.
 
 ## Checkpointing

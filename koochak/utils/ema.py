@@ -3,6 +3,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Dict, Optional
 import torch
 
+from .ema_posthoc import gamma_from_srel
+
 class EMA:
     """
     EMA of trainable parameters, with optional CPU offload.
@@ -56,30 +58,11 @@ class EMA:
         self.profile = (profile or "constant").lower()
         if self.profile not in ("constant", "power"):
             raise ValueError(f"Unsupported EMA profile: {self.profile}")
-        self.gamma = float(gamma) if gamma is not None else (self._gamma_from_srel(float(srel)) if srel is not None else None)
+        self.gamma = float(gamma) if gamma is not None else None
+        if self.gamma is None and srel is not None:
+            self.gamma = gamma_from_srel(srel)
 
         self._build_from_model(model)
-
-    # ---- helpers for power-EMA ----
-    @staticmethod
-    def _srel_from_gamma(gamma: float) -> float:
-        import math
-        g = float(gamma)
-        return math.sqrt(g + 1.0) / ((g + 2.0) * math.sqrt(g + 3.0))
-
-    @classmethod
-    def _gamma_from_srel(cls, srel: float) -> float:
-        import math
-        s = max(1e-9, float(srel))
-        lo, hi = 1e-6, 1e6
-        for _ in range(64):
-            mid = math.sqrt(lo * hi)
-            val = cls._srel_from_gamma(mid)
-            if val > s:
-                lo = mid
-            else:
-                hi = mid
-        return 0.5 * (lo + hi)
 
     def _current_decay(self, elapsed_steps: int = 1) -> float:
         if self.profile == "constant":
