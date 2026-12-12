@@ -300,8 +300,10 @@ Next (phase 4):
 takes a directory or a stores-file `scheme://` URI; logs stay in `out_dir`,
 since they append. Every save goes through `checkpoint.publish(store, ...)`:
 the `step<N>.pt` object is written create-only, then its unchanged v1
-`.ready.json` manifest; re-saving a step uncommits it first; pruning deletes
-manifests before checkpoints. Directory stores keep the `latest.pt` symlink,
+`.ready.json` manifest. Re-saving a published step uncommits it first. Before
+replacing weights with no manifest, Koochak copies them to `quarantine/` and
+verifies the copy's size and SHA256. Pruning deletes published pairs, manifest
+first, and leaves unpublished files alone. Directory stores keep the `latest.pt` symlink,
 write-once stores get none. `train.checkpoint_async` serializes on the training
 thread and publishes on one background thread (one in flight); `on_checkpoint`
 fires after the manifest commits, failures surface on the next step, and
@@ -310,8 +312,9 @@ the store (so `read_settle_seconds` applies) and raises I/O errors other than a
 missing file instead of falling back to an older checkpoint. The serialized
 bytes are held in memory during the upload, so no node-local disk is needed.
 `permission_settle_seconds` (opt-in per store) retries a transient `EACCES` from
-`stat`, `open`, `get` and `delete` inside `publish` and resume, then re-raises it;
-`put` is never retried, so a retry cannot publish a checkpoint twice. `list` and
+`stat`, `open`, `get`, `delete`, and directory and file creation before `put`
+reads its input. It never retries writes or commits. A job can set a minimum
+window for its local checkpoint stores with `KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS`. `list` and
 the resume check of each numbered checkpoint (`store.stat` of the file and its
 manifest, then an `lstat` for symlinks) report a path as absent only when it is
 missing, and raise any other error after the store's settle windows: a denied

@@ -291,14 +291,14 @@ class LocalStore:
     service for a few minutes. Other read errors, and these once the window has
     passed, are raised. ``list`` is covered too (it used to report an unreadable
     directory as empty): a missing directory lists as empty, any other error is
-    retried for its window and then raised. ``put`` is never retried.
+    retried for its window and then raised.
 
     ``permission_settle_seconds`` (default 0: off) opts a store into waiting out a
     transient ``EACCES``, which a mount can return for a path its user owns while
     its credentials or client briefly fail. It covers ``open``, ``get``, ``stat``
-    and ``delete`` (a retried delete is harmless: removing a missing file counts as
-    done). ``put`` cannot be retried, since its data may be a one-shot iterator and
-    a partly created object is not distinguishable from another writer's. The last
+    and ``delete``, as well as directory and file creation before ``put`` reads
+    its input. Writing, closing and committing a file are never retried: input
+    may come from a one-shot iterator and a failed write may leave an object. The last
     ``PermissionError`` is re-raised once the window has passed, so a real missing
     right still fails, only later. The window is separate from
     ``read_settle_seconds`` so a permanent permission error does not wait as long as
@@ -405,7 +405,7 @@ class LocalStore:
     def put(self, key: str, data: PutData) -> ObjectInfo:
         path = self._path(key)
         directory = os.path.dirname(path)
-        os.makedirs(directory, exist_ok=True)
+        self._settled(lambda: os.makedirs(directory, exist_ok=True), transient=False)
         if self.publish == "link":
             size, digest = self._put_link(path, directory, data)
         else:
@@ -429,8 +429,9 @@ class LocalStore:
         return size, digest.hexdigest()
 
     def _put_link(self, path: str, directory: str, data: PutData) -> tuple[int, str]:
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=f".{os.path.basename(path)}{_TEMP_MARKER}", dir=directory
+        descriptor, temporary = self._settled(
+            lambda: tempfile.mkstemp(prefix=f".{os.path.basename(path)}{_TEMP_MARKER}", dir=directory),
+            transient=False,
         )
         try:
             with os.fdopen(descriptor, "wb") as handle:
@@ -463,7 +464,7 @@ class LocalStore:
             | getattr(os, "O_NOFOLLOW", 0)
             | getattr(os, "O_CLOEXEC", 0)
         )
-        descriptor = os.open(path, flags, self.file_mode)
+        descriptor = self._settled(lambda: os.open(path, flags, self.file_mode), transient=False)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 return self._write(handle, data)

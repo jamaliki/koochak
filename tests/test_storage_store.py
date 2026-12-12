@@ -477,7 +477,39 @@ def test_eacces_retry_and_read_retry_share_one_start_time(tmp_path, monkeypatch)
     assert raised.value.errno == errno.ETIME and clock.now == 13.0
 
 
-def test_put_is_never_retried_after_permission_denied(tmp_path, monkeypatch):
+@pytest.mark.parametrize("where", ["mkdir", "exclusive_open", "temp_file"])
+def test_put_retries_permission_denied_before_consuming_input(tmp_path, monkeypatch, where):
+    local = LocalStore(tmp_path / "bucket", publish="link" if where == "temp_file" else "exclusive",
+                       permission_settle_seconds=30.0)
+    clock = _Clock()
+    monkeypatch.setattr(store_lib, "time", clock)
+    owner, name = {
+        "mkdir": (os, "makedirs"),
+        "exclusive_open": (os, "open"),
+        "temp_file": (store_lib.tempfile, "mkstemp"),
+    }[where]
+    original = getattr(owner, name)
+    consumed = []
+    attempts = []
+
+    def denied_once(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            assert not consumed
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return original(*args, **kwargs)
+
+    def stream():
+        consumed.append(True)
+        yield b"one-shot iterator"
+
+    monkeypatch.setattr(owner, name, denied_once)
+    local.put("k", stream())
+    assert len(attempts) >= 2 and consumed == [True] and clock.sleeps == [5.0]
+    assert local.get("k") == b"one-shot iterator"
+
+
+def test_put_permission_denial_before_create_expires_without_consuming_input(tmp_path, monkeypatch):
     local = LocalStore(tmp_path, publish="exclusive", permission_settle_seconds=30.0)
     clock = _Clock()
     monkeypatch.setattr(store_lib, "time", clock)
@@ -495,7 +527,25 @@ def test_put_is_never_retried_after_permission_denied(tmp_path, monkeypatch):
     chunks = iter([b"one-shot ", b"iterator"])  # a retry could not replay this
     with pytest.raises(PermissionError):
         local.put("k", chunks)
-    assert len(attempts) == 1 and clock.sleeps == []
+    assert len(attempts) == 7 and clock.sleeps == [5.0] * 6
+    assert next(chunks) == b"one-shot "
+    assert not (tmp_path / "k").exists()
+
+
+def test_put_does_not_replay_a_write_after_consuming_input(tmp_path, monkeypatch):
+    local = LocalStore(tmp_path, publish="exclusive", permission_settle_seconds=30.0)
+    clock = _Clock()
+    monkeypatch.setattr(store_lib, "time", clock)
+    chunks = iter([b"one-shot ", b"iterator"])
+
+    def denied_write(handle, data):
+        handle.write(next(data))
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(local, "_write", denied_write)
+    with pytest.raises(PermissionError):
+        local.put("k", chunks)
+    assert next(chunks) == b"iterator" and clock.sleeps == []
     assert not (tmp_path / "k").exists()
 
 

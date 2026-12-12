@@ -91,11 +91,14 @@ This doc tracks incremental design decisions and changes from the initial design
 - Storage
   - `koochak/storage/checkpoint.py` – checkpoints published through a `Store`
     (`checkpoint_store(location)` for a directory or `scheme://` URI,
-    `publish`: create-only checkpoint, then its ready manifest; pruning deletes
-    manifests first), optional `BackgroundPublisher` (one publication in
+    `publish`: create-only checkpoint, then its ready manifest; verify a quarantine
+    copy before replacing weights with no manifest; prune only published pairs),
+    optional `BackgroundPublisher` (one publication in
     flight), load, `resolve_auto_resume`, `latest`, `best`. Directory stores
     keep a `latest.pt` symlink; write-once stores get none. Resume raises I/O
     errors other than a missing file instead of rolling back.
+    `KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS` sets a minimum retry window
+    for local checkpoint locations in a job profile.
   - `train.checkpoint_dir` (default `out_dir`) separates checkpoints from logs;
     `train.checkpoint_async` publishes periodic checkpoints in the background
     and fires `on_checkpoint` after the manifest commits.
@@ -104,7 +107,8 @@ This doc tracks incremental design decisions and changes from the initial design
     (`publish="link"|"exclusive"`, optional fsync and read-back settling;
     `read_settle_seconds` reads also wait out a mount's dropped connection;
     `permission_settle_seconds` opts a store into retrying `EACCES` on
-    `open`/`get`/`stat`/`delete`, never `put`, off by default; `list` raises
+    `open`/`get`/`stat`/`delete` and `put` setup before consuming input, off
+    by default; do not replay writes or commits; `list` raises
     any error but a missing directory, after those windows), and
     `open_store`/`register_store` with `koochak.stores` entry points for
     private backends. Checkpoints are published through it (phase 5 of

@@ -795,12 +795,19 @@ Koochak enforces them only when a later attempt finds durable checkpoint state.
   (`koochak.storage.checkpoint.publish(store, name, data, keep_last_k=k)`): the
   numbered checkpoint is written create-only and synced, then
   `<path>.ready.json` commits it with its stable artifact ID, byte size, and
-  SHA256. Re-saving an existing step first uncommits it (manifest, then file).
-  Pruning keeps the last `k` pairs and deletes each manifest before its
-  checkpoint. Directory stores also keep a `latest.pt` symlink; write-once
+  SHA256. Re-saving a published step first uncommits it (manifest, then file).
+  If only the weights exist, Koochak copies them to `quarantine/`, checks the
+  copy's size and SHA256, and writes a receipt before replacing the weights.
+  Pruning keeps the last `k` published pairs and leaves unpublished files alone.
+  Use one writer per checkpoint store. Directory stores also keep a
+  `latest.pt` symlink; write-once
   stores (`publish: exclusive`) get none, because the fallback would be a full
   copy of every checkpoint. `save(ckpt, path, keep_last_k)` wraps `publish` for
   a directory path.
+- A job profile can set `KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS` to set a
+  minimum retry window for local checkpoint stores without changing the private
+  stores file or how other stores are opened. Stores supplied as objects keep
+  their own settings.
 - `train.checkpoint_async: true` serializes each periodic checkpoint at once and
   publishes it on a background thread, with at most one publication in flight,
   so rank 0 does not stall on slow storage. `on_checkpoint` fires when the
@@ -1059,16 +1066,16 @@ opening once per pack rather than once per file is several times faster.
   `stat`) that fail with `ETIME` or `EIO`, which some object-storage mounts
   return for minutes after another node closed a file, or with a lost
   connection (`ECONNABORTED`, `ECONNRESET`, `ENOTCONN`) while the mount's
-  client is cut off from the service. `put` is never retried. The job
+  client is cut off from the service. The job
   runner's required-file preflight waits out the same errors for 15 minutes.
   `permission_settle_seconds` (default 0, off) separately opts a store into
   waiting out a transient `EACCES`, which a mount can return for a path its
   user owns while its credentials or client briefly fail. It retries `open`,
-  `get`, `stat` and `delete` (removing a missing file already counts as done)
+  `get`, `stat`, `delete`, and directory and file creation before `put` reads its input
   every 5 s for at most that window, then re-raises the last `PermissionError`,
-  so a real missing right still fails, only later. `put` is not retried: its data
-  may be a one-shot iterator and a half-created object cannot be told from
-  another writer's. `EPERM` and every other errno are never retried, and
+  so a real missing right still fails, only later. It never retries writing,
+  closing or committing a file after it starts consuming the input. `EPERM`
+  and every other errno are never retried under this setting, and
   `read_settle_seconds` alone does not cover `EACCES`. Enable it per store in the
   stores file, on mounts only; start around 600 s, which is long enough to
   outlast a credential refresh without parking every rank for the 20 minutes an

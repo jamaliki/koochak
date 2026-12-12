@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -116,6 +117,29 @@ def test_publish_commits_the_manifest_last_without_latest_on_write_once_stores(t
     ]
 
 
+def test_transient_permission_denial_before_the_ready_manifest_preserves_checkpoint_bytes(tmp_path, monkeypatch):
+    store = RecordingStore(LocalStore(tmp_path, publish="exclusive", permission_settle_seconds=30))
+    name = "step000000001.pt"
+    weights = tmp_path / name
+    payload = _payload(1)
+    real_makedirs = store_lib.os.makedirs
+    denied = []
+
+    def denied_once(directory, *args, **kwargs):
+        if Path(directory) == tmp_path and weights.is_file() and not denied:
+            denied.append(weights.read_bytes())
+            raise PermissionError(errno.EACCES, "Permission denied", directory)
+        return real_makedirs(directory, *args, **kwargs)
+
+    monkeypatch.setattr(store_lib.os, "makedirs", denied_once)
+    monkeypatch.setattr(store_lib.time, "sleep", lambda _: None)
+    checkpoint.publish(store, name, payload)
+
+    assert denied == [payload]
+    assert store.ops == [("put", name), ("put", name + ".ready.json")]
+    assert checkpoint.highest_valid_published(store) == str(weights)
+
+
 def test_republishing_a_step_uncommits_it_before_replacing_it(tmp_path: Path) -> None:
     recording = RecordingStore(LocalStore(tmp_path, publish="exclusive"))
     checkpoint.publish(recording, "step000000003.pt", _payload(3))
@@ -134,6 +158,72 @@ def test_republishing_a_step_uncommits_it_before_replacing_it(tmp_path: Path) ->
     assert checkpoint.publication(path)["sha256"] == hashlib.sha256(replacement).hexdigest()
 
 
+def test_quarantines_and_verifies_an_unpublished_checkpoint_before_replacement(tmp_path, caplog):
+    store = RecordingStore(LocalStore(tmp_path, publish="exclusive"))
+    filename = "step000000003.pt"
+    orphan = b"checkpoint bytes without a ready manifest"
+    published2 = _payload(2)
+    checkpoint.publish(store, "step000000002.pt", published2)
+    store.put(filename, orphan)
+    store.ops.clear()
+    new = _payload(3)
+    checkpoint.publish(store, filename, new)
+
+    archive = store.ops[0][1]
+    assert archive.startswith(f"quarantine/{filename}.")
+    assert store.ops == [
+        ("put", archive), ("put", archive + ".json"), ("delete", filename),
+        ("put", filename), ("put", filename + ".ready.json"),
+    ]
+    assert store.get(archive) == orphan
+    assert json.loads(store.get(archive + ".json")) == {
+        "v": 1, "source": filename, "size_bytes": len(orphan), "sha256": hashlib.sha256(orphan).hexdigest(),
+    }
+    assert hashlib.sha256(orphan).hexdigest() in caplog.text
+    assert store.get(filename) == new and store.get("step000000002.pt") == published2
+
+
+def test_invalid_quarantine_readback_leaves_the_original_in_place(tmp_path, monkeypatch):
+    store = RecordingStore(LocalStore(tmp_path, publish="exclusive"))
+    key = "step000000003.pt"
+    orphan = b"orphan"
+    store.put(key, orphan)
+    real_open = store.open
+
+    def corrupted_open(filename):
+        if filename.startswith("quarantine/"):
+            return BytesIO(b"forged")  # same size, different bytes
+        return real_open(filename)
+
+    monkeypatch.setattr(store, "open", corrupted_open)
+    with pytest.raises(OSError, match="failed verification"):
+        checkpoint.publish(store, key, _payload(3))
+    assert store.get(key) == orphan
+    assert store.stat(key + ".ready.json") is None
+    assert not any(op == "delete" for op, _ in store.ops)
+    assert not list((tmp_path / "quarantine").glob("*.json"))
+
+
+def test_quarantine_stops_if_a_ready_manifest_appears(tmp_path, monkeypatch):
+    store = RecordingStore(LocalStore(tmp_path, publish="exclusive"))
+    key = "step000000003.pt"
+    orphan = _payload(3)
+    store.put(key, orphan)
+    real_open = store.open
+
+    def racing_open(filename):
+        if filename.startswith("quarantine/"):
+            meta = checkpoint._publication(str(tmp_path / key), len(orphan), hashlib.sha256(orphan).hexdigest())
+            store.put(key + ".ready.json", json.dumps(meta).encode())
+        return real_open(filename)
+
+    monkeypatch.setattr(store, "open", racing_open)
+    with pytest.raises(RuntimeError, match="changed during quarantine"):
+        checkpoint.publish(store, key, _payload(3, next_step=3))
+    assert store.get(key) == orphan
+    assert not any(op == "delete" for op, _ in store.ops)
+
+
 def test_prune_uncommits_each_old_checkpoint_before_deleting_it(tmp_path: Path) -> None:
     recording = RecordingStore(LocalStore(tmp_path, publish="exclusive"))
     for step in (1, 2, 3):
@@ -142,6 +232,34 @@ def test_prune_uncommits_each_old_checkpoint_before_deleting_it(tmp_path: Path) 
     deletes = [key for op, key in recording.ops if op == "delete"]
     assert deletes == ["step000000001.pt.ready.json", "step000000001.pt"]
     assert sorted(p.name for p in tmp_path.glob("step*.pt")) == ["step000000002.pt", "step000000003.pt"]
+
+
+def test_prune_leaves_unpublished_steps_and_retains_the_requested_published_count(tmp_path):
+    store = LocalStore(tmp_path, publish="exclusive")
+    store.put("step000000001.pt", b"older orphan")
+    store.put("step000000004.pt", b"newer orphan")
+    for step in (2, 3):
+        checkpoint.publish(store, f"step{step:09d}.pt", _payload(step), keep_last_k=2)
+    assert store.list("step") == [
+        "step000000001.pt", "step000000002.pt", "step000000002.pt.ready.json",
+        "step000000003.pt", "step000000003.pt.ready.json", "step000000004.pt",
+    ]
+
+
+def test_job_permission_window_applies_to_checkpoint_locations_only(tmp_path, monkeypatch):
+    schemes = tmp_path / "stores.yaml"
+    schemes.write_text(
+        f"version: 1\nstores:\n  objects:\n    type: local\n    root: {tmp_path}\n"
+        "    permission_settle_seconds: 20\n"
+    )
+    monkeypatch.setenv("KOOCHAK_STORES", str(schemes))
+    monkeypatch.setenv("KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS", "600")
+    assert checkpoint.checkpoint_store("objects://run").permission_settle_seconds == 600
+    assert store_lib.open_store("objects://run").permission_settle_seconds == 20
+    assert checkpoint.checkpoint_store(tmp_path).permission_settle_seconds == 600
+    monkeypatch.setenv("KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS", "nan")
+    with pytest.raises(ValueError, match="must be finite"):
+        checkpoint.checkpoint_store(tmp_path)
 
 
 def test_unreadable_checkpoint_raises_instead_of_rolling_back(

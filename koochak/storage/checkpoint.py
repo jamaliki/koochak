@@ -3,11 +3,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
+import math
 import os
 import pickle
 import re
 import shutil
 import stat
+import uuid
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -41,6 +44,9 @@ from . import fs as fs_utils
 from .store import LocalStore, Store, open_store
 
 PUBLICATION_SUFFIX = ".ready.json"
+_PERMISSION_WINDOW_ENV = "KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS"
+_COPY_CHUNK = 8 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
 _NUMBERED = re.compile(r"step(\d+)\.pt")
 _STEP_RE = re.compile(r"step(\d+)\.pt$")
 # A candidate that is absent or not a regular file is skipped. Other I/O errors
@@ -88,15 +94,24 @@ def checkpoint_store(location: Location) -> Store:
     plain directory keeps the historical behaviour: hard-link publication,
     owner-only files, and a ``latest.pt`` symlink.  A named scheme brings its
     own settings, e.g. ``publish: exclusive`` and ``read_settle_seconds`` for an
-    object-storage mount.
+    object-storage mount. Job profiles can set
+    ``KOOCHAK_CHECKPOINT_PERMISSION_SETTLE_SECONDS`` to set a minimum permission
+    retry window for LocalStores opened from a checkpoint location.
     """
 
     if isinstance(location, Store):
         return location
     text = os.fspath(location)
-    if "://" in text:
-        return open_store(text)
-    return LocalStore(canonical_dir(text), file_mode=0o600)
+    store = open_store(text) if "://" in text else LocalStore(canonical_dir(text), file_mode=0o600)
+    if isinstance(store, LocalStore) and (value := os.environ.get(_PERMISSION_WINDOW_ENV)) is not None:
+        try:
+            window = float(value)
+        except ValueError as exc:
+            raise ValueError(f"{_PERMISSION_WINDOW_ENV} must be a number of seconds") from exc
+        if not math.isfinite(window) or window < 0:
+            raise ValueError(f"{_PERMISSION_WINDOW_ENV} must be finite and non-negative")
+        store.permission_settle_seconds = max(window, store.permission_settle_seconds)
+    return store
 
 
 def checkpoint_path(store: Store, name: str) -> str:
@@ -174,13 +189,15 @@ def _copy_latest(step_path: str, latest_path: str) -> Optional[str]:
         return None
 
 
-def _numbered(store: Store) -> List[Tuple[int, str]]:
-    """Return ``(step, key)`` for every top-level ``step<N>.pt`` object."""
+def _numbered(store: Store, *, published_only: bool = False) -> List[Tuple[int, str]]:
+    """Return numbered checkpoints, optionally limited to those with a ready manifest."""
 
     found = []
-    for key in store.list("step"):
+    keys = store.list("step")
+    ready = set(keys) if published_only else None
+    for key in keys:
         match = _NUMBERED.fullmatch(key)
-        if match is not None:
+        if match is not None and (ready is None or key + PUBLICATION_SUFFIX in ready):
             found.append((int(match.group(1)), key))
     return sorted(found)
 
@@ -297,23 +314,57 @@ def resolve_auto_resume(location: Location) -> Optional[tuple[str, Dict[str, Any
 def prune(store: Store, keep_last_k: int) -> None:
     """Delete numbered checkpoints older than the newest ``keep_last_k``.
 
-    Each manifest is deleted before its checkpoint, so a checkpoint is
-    uncommitted before any of its bytes disappear.
+    Delete each ready manifest before its checkpoint. Leave unpublished
+    checkpoints for recovery; they do not count towards retention.
     """
 
     if keep_last_k <= 0:
         return
-    for _step, key in _numbered(store)[:-keep_last_k]:
+    for _step, key in _numbered(store, published_only=True)[:-keep_last_k]:
         store.delete(key + PUBLICATION_SUFFIX)
         store.delete(key)
+
+
+def _quarantine_unpublished(store: Store, name: str, size: int) -> None:
+    """Save and verify an orphan before the training writer can replace it."""
+
+    archive = f"quarantine/{name}.{uuid.uuid4().hex}"
+    digest = hashlib.sha256()
+    copied = 0
+
+    def chunks():
+        nonlocal copied
+        with store.open(name) as handle:
+            while chunk := handle.read(_COPY_CHUNK):
+                copied += len(chunk)
+                digest.update(chunk)
+                yield chunk
+
+    store.put(archive, chunks())
+    expected = digest.hexdigest()
+    verified = hashlib.sha256()
+    size_read = 0
+    with store.open(archive) as handle:
+        while chunk := handle.read(_COPY_CHUNK):
+            size_read += len(chunk)
+            verified.update(chunk)
+    if copied != size or size_read != size or verified.hexdigest() != expected:
+        raise OSError(f"Quarantine copy of {name} failed verification: {archive}")
+    receipt = dict(v=1, source=name, size_bytes=size, sha256=expected)
+    store.put(archive + ".json", (json.dumps(receipt, sort_keys=True) + "\n").encode("utf-8"))
+    original = store.stat(name)
+    if original is None or original.size != size or store.stat(name + PUBLICATION_SUFFIX) is not None:
+        raise RuntimeError(f"Checkpoint changed during quarantine: {name}")
+    _LOG.warning("Copied unpublished checkpoint %s to %s (SHA256 %s)", name, archive, expected)
 
 
 def publish(store: Store, name: str, data: bytes, *, keep_last_k: int = 3) -> str:
     """Commit serialized checkpoint bytes as ``name`` and return its path.
 
     The checkpoint is written create-only, then its ready manifest; readers
-    that trust only manifests never see a partial checkpoint.  An existing
-    checkpoint of the same name is uncommitted (manifest first) and replaced.
+    that trust only manifests never see a partial checkpoint. Replacing a
+    published step uncommits it first. Replacing an unpublished file requires
+    a verified quarantine copy. Use one writer per checkpoint store.
     Stores that publish with hard links also keep a ``latest.pt`` symlink;
     write-once stores get none, since without symlinks it would be a full
     copy.  Numbered checkpoints beyond ``keep_last_k`` are then pruned.
@@ -321,8 +372,12 @@ def publish(store: Store, name: str, data: bytes, *, keep_last_k: int = 3) -> st
 
     path = checkpoint_path(store, name)
     manifest = name + PUBLICATION_SUFFIX
-    if store.stat(name) is not None or store.stat(manifest) is not None:
+    existing = store.stat(name)
+    if store.stat(manifest) is not None:
         store.delete(manifest)
+        store.delete(name)
+    elif existing is not None:
+        _quarantine_unpublished(store, name, existing.size)
         store.delete(name)
     info = store.put(name, data)
     digest = info.sha256 if info.sha256 is not None else hashlib.sha256(data).hexdigest()
