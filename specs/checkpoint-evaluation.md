@@ -1,9 +1,9 @@
 # Checkpoint-triggered evaluation
 
 Use this design for new runs. The smoke branch implements environment preparation,
-exact checkpoint staging, report checks and standalone submission receipts. The
-campaign planner, unattended standalone reconciliation and combined view below
-are proposed interfaces, not deployed commands.
+exact checkpoint staging, report checks, standalone submission receipts and
+one reconciliation pass. The project campaign planner, site timer and
+cross-backend operator command below are proposed interfaces, not deployed commands.
 
 ```text
 train segment N --> durable numbered checkpoint --> segment N+1 resumes
@@ -80,6 +80,21 @@ Call it on publication notifications where available and every five minutes
 with jitter as a fallback. The timer bounds delay when a notice is lost.
 Port the same plan, exact IDs and worker commands. Do not pre-submit a job
 that waits for a future file. Do not move a queued Scruffy plan to Slurm.
+
+The branch supplies `koochak.jobs.reconcile.reconcile_once(workflow, client=...,
+ledger=..., resources=..., artifact_blocker=..., runtime_blocker=...)`.
+Pass the existing `PreparedWorkflow`, one Slurm resource request per task,
+and two async checks. For checkpoints the artifact check maps the exact
+producer/task ID to the plan's source and uses `standalone.checkpoint_gate`.
+The runtime check reads the task's environment receipt. Each check returns
+the reason for waiting, returns None when ready, or raises on invalid inputs.
+Use `admit=False` to query without submitting. Supply `metric_files` keyed
+by task ID to include the latest complete JSONL record within an 8 KiB tail.
+The JSON result includes each job ID, elapsed time, reason, log paths and
+manifest SHA. The caller owns the durable timer and explicit retry policy;
+this function cannot restart a terminal attempt. A scheduler success does
+not certify matched results: run `storage.matched.audit_milestone` on the
+declared reports and saved control before reporting completion.
 
 On each pass:
 

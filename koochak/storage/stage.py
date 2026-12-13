@@ -92,6 +92,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
-    parser.add_argument("sha256")
+    parser.add_argument("sha256", nargs="?", help="Expected SHA, or read the exact publication on a scheduler artifact edge")
     args = parser.parse_args()
-    print(json.dumps(stage_checkpoint(args.source, args.target, args.sha256)), flush=True)
+    digest = args.sha256 if args.sha256 is not None else ready(args.source)["sha256"]
+    print(json.dumps(stage_checkpoint(args.source, args.target, digest)), flush=True)
