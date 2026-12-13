@@ -20,7 +20,8 @@ def _digest(file: Path) -> str:
 
 
 def _inputs(script: Path) -> dict[str, str]:
-    return {"script_sha256": _digest(script), "lock_sha256": _digest(Path(f"{script}.lock"))}
+    lock = script.with_name("uv.lock") if script.name == "pyproject.toml" else Path(f"{script}.lock")
+    return {"script_sha256": _digest(script), "lock_sha256": _digest(lock)}
 
 
 def _prefix(root: Path, inputs: dict[str, str]) -> Path:
@@ -49,7 +50,9 @@ def prepare_environment(script: Path, root: Path, *, python: Path, uv: Path) -> 
             env["VIRTUAL_ENV"] = str(build)
             common = ["--no-config", "--no-python-downloads", "--python", str(python)]
             subprocess.run([uv, "venv", *common, str(build)], check=True, env=env)
-            subprocess.run([uv, "sync", *common, "--script", script, "--active", "--locked",
+            target = (["--project", script.parent, "--no-install-project"] if script.name == "pyproject.toml"
+                      else ["--script", script])
+            subprocess.run([uv, "sync", *common, *target, "--active", "--locked",
                             "--no-build", "--no-editable"], check=True, env=env)
             if _inputs(script) != inputs:
                 raise ValueError("Script or lock changed during installation")

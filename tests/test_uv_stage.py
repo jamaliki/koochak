@@ -79,7 +79,8 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
     assert not Path(script_profile(changed, root, profile_id="other").python).exists()
 
 
-def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path):
+@pytest.mark.parametrize("project", [False, True])
+def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path, project):
     uv = shutil.which("uv")
     if not uv:
         pytest.skip("uv is required for the locked wheel integration test")
@@ -93,7 +94,14 @@ def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path):
     script = tmp_path / "worker.py"
     script.write_text('# /// script\n# requires-python = ">=3.10"\n# dependencies = ["stage-probe"]\n'
                       f'# [tool.uv.sources]\n# stage-probe = {{ path = "{wheel.name}" }}\n# ///\n')
-    subprocess.run([uv, "lock", "--offline", "--script", script, "--python", sys.executable], check=True)
+    target = ["--script", script]
+    if project:
+        script = tmp_path / "pyproject.toml"
+        script.write_text('[project]\nname="worker"\nversion="0"\nrequires-python=">=3.10"\n'
+                          'dependencies=["stage-probe"]\n[tool.uv]\npackage=false\n'
+                          f'[tool.uv.sources]\nstage-probe={{ path="{wheel.name}" }}\n')
+        target = ["--project", tmp_path]
+    subprocess.run([uv, "lock", "--offline", *target, "--python", sys.executable], check=True)
     root = tmp_path / "release"
     prepared = prepare_environment(script, root, python=Path(sys.executable), uv=Path(uv))
     profile = script_profile(script, root, profile_id="wheel")
