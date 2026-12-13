@@ -26,6 +26,14 @@ panel environment need not delay training. Check space and retention at plan
 time: preserve numbered milestone files until staging succeeds, even if Slurm
 delays the CPU verifier. Use one checkpoint writer per store.
 
+Koochak main already owns publication retry and orphan quarantine in
+[`storage/checkpoint.py`](../koochak/storage/checkpoint.py) (commit
+`808094e2`). Kaveh draft PR #57 tests that pin. Neither the eval planner nor
+a scheduler recovery task should write training manifests. The old Kaveh
+launcher at `1276fd88:scripts/submit_hero_evals.py` instead ran a polling CPU
+job per milestone. The standalone recovery at
+`7f7b8111:scripts/recover_hero2_100k.py` is incident evidence only.
+
 ## Run plan
 
 Start with the existing project's `PreparedRun` for each segment and panel.
