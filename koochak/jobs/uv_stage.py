@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -68,11 +69,19 @@ def prepare_environment(script: Path, root: Path, *, python: Path, uv: Path) -> 
 
 def script_profile(script: Path, root: Path, *, profile_id: str, variables=None, **requirements):
     """Plan locally using the worker's absolute release root. No uv process runs on the worker."""
+    return locked_profile(root, **_inputs(script), profile_id=profile_id, variables=variables, **requirements)
+
+
+def locked_profile(root: Path, *, script_sha256: str, lock_sha256: str, profile_id: str,
+                   variables=None, **requirements):
+    """Build the same profile from a pinned recipe when the target lock lives on another host."""
     from .profile import EnvironmentProfile
 
     if not root.is_absolute():
         raise ValueError("The worker runtime root must be absolute")
-    inputs = _inputs(script)
+    inputs = dict(script_sha256=script_sha256, lock_sha256=lock_sha256)
+    if any(not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value) for value in inputs.values()):
+        raise ValueError("A locked profile requires two SHA256 digests")
     release = _prefix(root, inputs)
     values = dict(variables or {})
     values["KOOCHAK_UV_SCRIPT_SHA256"] = inputs["script_sha256"]
