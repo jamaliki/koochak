@@ -399,6 +399,15 @@ then bind eval inputs to the staged path and digest. `submit_once` records
 the submission before calling Slurm; keep its ledger on durable storage
 shared by all invocations. An uncertain response never authorizes a replay.
 
+For a standalone workflow, call `koochak.jobs.reconcile.reconcile_once`
+on a publication notice or from a low-rate submit-host timer. Use
+`standalone.checkpoint_gate` for the source/staged SHA check and
+`standalone.locked_runtime_blocker` to check the worker's pinned environment
+before submission. A missing input returns a named blocker. A corrupt input
+blocks that branch. Query with `admit=False` to observe without submitting.
+See [checkpoint-triggered evaluation](specs/checkpoint-evaluation.md) for the
+lifecycle, state records, report audit and rollout gates.
+
 On a run with a separate manifest reconciler, set
 `KOOCHAK_CHECKPOINT_NOTICE=spool` to publish ordinary Scruffy checkpoint
 notices without waiting for acknowledgement. An evacuation still requests

@@ -28,14 +28,38 @@ sys.stdout.buffer.write(data)
 """
 
 
-async def read_publication(client, source: Path, *, python: str):
-    """Read one small sidecar on the submit host. Only a missing file means waiting."""
-    result = await client.read(shlex.join([python, "-I", "-c", _READ, f"{source}.ready.json"]))
+async def _read_record(client, filename: Path, python: str):
+    result = await client.read(shlex.join([python, "-I", "-c", _READ, str(filename)]))
     if result.exit_code == 44:
         return None
     if result.exit_code:
-        raise RuntimeError(result.stderr or "Checkpoint manifest read failed")
-    return validate_publication(source, json.loads(result.stdout))
+        raise RuntimeError(result.stderr or f"Cannot read {filename}")
+    record = json.loads(result.stdout)
+    if not isinstance(record, dict):
+        raise ValueError(f"Expected a JSON object in {filename}")
+    return record
+
+
+async def read_publication(client, source: Path, *, python: str):
+    """Read one small sidecar on the submit host. Only a missing file means waiting."""
+    record = await _read_record(client, Path(f"{source}.ready.json"), python)
+    return validate_publication(source, record) if record is not None else None
+
+
+async def locked_runtime_blocker(client, run, *, python: str) -> str | None:
+    """Compare the shared environment receipt with the prepared task before admission."""
+    manifest = next(a for a in run.artifacts if a.path == run.manifest_path)
+    env = json.loads(manifest.content)["environment"]
+    if "uv_stage" not in env["preflight"]:
+        return None
+    filename = Path(run.python).parents[1] / "ready.json"
+    record = await _read_record(client, filename, python)
+    if record is None:
+        return f"Waiting for prepared environment: {filename}"
+    for key in ("script_sha256", "lock_sha256"):
+        if record.get(key) != env["environment"]["set"][f"KOOCHAK_UV_{key.upper()}"]:
+            raise ValueError(f"Environment receipt differs from the pinned {key}: {filename}")
+    return None
 
 
 @dataclass(frozen=True)

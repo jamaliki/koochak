@@ -1,15 +1,19 @@
 import hashlib
+import asyncio
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from zipfile import ZipFile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from koochak.jobs import prepare_run, stage_run
 from koochak.jobs.uv_stage import prepare_environment, script_profile
+from koochak.jobs.standalone import locked_runtime_blocker
 from koochak.storage import stage
 
 
@@ -54,6 +58,15 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
             "assert importlib.util.find_spec('torch') is None and shutil.which('uv') is None"]
     run = prepare_run(name="cpu", profile=profile, python_args=args,
                       cwd=str(tmp_path), run_dir=str(out))
+    def admission(record, code=0):
+        client = SimpleNamespace(read=AsyncMock(return_value=SimpleNamespace(
+            exit_code=code, stdout=json.dumps(record), stderr="")))
+        return asyncio.run(locked_runtime_blocker(client, run, python=sys.executable))
+    assert "Waiting for prepared environment" in admission(None, 44)
+    marker = json.loads((prefix / "ready.json").read_bytes())
+    assert admission(marker) is None
+    with pytest.raises(ValueError, match="lock_sha256"):
+        admission({**marker, "lock_sha256": "0" * 64})
     stage_run(run)
     subprocess.run(run.runner_argv(), check=True)
     proof = json.loads((out / "preflight.json").read_text())
