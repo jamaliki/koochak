@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 
 from koochak.storage.immutable import read_stable_regular_file, write_immutable_file
@@ -40,17 +41,23 @@ def validate_publication(source: Path, record: dict) -> dict:
     return record
 
 
-def _check(file: Path, record: dict, output=None) -> None:
-    if file.is_symlink() or not file.is_file():
-        raise ValueError(f"Expected a regular checkpoint: {file}")
+def _check(file: Path, record: dict, output=None, *, staged=False) -> None:
     digest = hashlib.sha256()
     count = 0
-    with file.open("rb") as stream:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(file, flags), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or (staged and before.st_mode & 0o222):
+            raise ValueError(f"Expected a regular checkpoint and a read-only staged copy: {file}")
         while block := stream.read(8 << 20):
             digest.update(block)
             count += len(block)
             if output is not None:
                 output.write(block)
+        after = file.lstat()
+        if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_size != after.st_size or before.st_mode != after.st_mode):
+            raise ValueError(f"Checkpoint changed during verification: {file}")
     if digest.hexdigest() != record["sha256"] or count != record["size_bytes"]:
         raise ValueError(f"Checkpoint bytes differ from publication: {file}")
 
@@ -72,7 +79,7 @@ def stage_checkpoint(source: Path, target: Path, sha256: str) -> dict:
                 os.link(copy.name, target)
             except FileExistsError:
                 pass
-    _check(target, record)
+    _check(target, record, staged=True)
     if ready(source) != record:
         raise ValueError("Source publication changed during staging")
     sidecar = Path(f"{target}.ready.json")

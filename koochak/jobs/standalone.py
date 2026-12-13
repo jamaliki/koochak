@@ -13,12 +13,15 @@ from ..storage.immutable import write_immutable_file
 from ..storage.stage import validate_publication
 from .backends import prepare_pazuzu_job
 
-_READ = """import sys
+_READ = """import os, stat, sys
 try:
-    with open(sys.argv[1], 'rb') as stream:
-        data = stream.read(16385)
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
 except FileNotFoundError:
     sys.exit(44)
+with os.fdopen(fd, 'rb') as stream:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit('expected regular ready manifest')
+    data = stream.read(16385)
 if len(data) > 16384:
     sys.exit('oversized ready manifest')
 sys.stdout.buffer.write(data)

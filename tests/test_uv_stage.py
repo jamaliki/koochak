@@ -29,7 +29,10 @@ def test_exact_stage_recovery(tmp_path):
         stage.stage_checkpoint(source, target, digest)
     assert not target.exists()
     source.write_bytes(b"weights")
-    target.write_bytes(b"weights")  # interrupted after installation but before receipt
+    target.write_bytes(b"weights")
+    with pytest.raises(ValueError, match="read-only"):
+        stage.stage_checkpoint(source, target, digest)
+    target.chmod(0o444)  # interrupted after installation but before receipt
     receipt = stage.stage_checkpoint(source, target, digest)
     assert stage.stage_checkpoint(source, target, digest) == receipt
     assert stage.ready(target)["sha256"] == digest
