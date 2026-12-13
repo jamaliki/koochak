@@ -392,6 +392,13 @@ The worker launches the prepared interpreter directly. It does not resolve
 packages, load a module, or wait for a build or checkpoint. A host profile
 still owns compilers, CUDA, secrets and required files.
 
+For platform restrictions or transitive wheel overrides, pass a
+`pyproject.toml` with its sibling `uv.lock` to the same preparation and
+profile functions. Script locks remain sufficient for simpler workers.
+CPU preparation honors an explicit, absolute `UV_CACHE_DIR`; it does not
+inherit resolver or Python-path overrides. Choose the installed environment's
+mount by measuring a cold worker start separately from package installation.
+
 For standalone consumers, `koochak.jobs.standalone.read_publication` reads
 one numbered manifest through Pazuzu. A missing manifest leaves the work
 unsubmitted. Submit `koochak.storage.stage` on a CPU with the observed SHA,
