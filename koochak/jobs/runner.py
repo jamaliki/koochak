@@ -117,6 +117,12 @@ def _require_executable(executable: str) -> None:
         raise PreflightError(f"required executable is unavailable: {executable}")
 
 
+def _progress(environment: Mapping[str, Any], check: str) -> None:
+    if "uv_stage" in environment["preflight"]:
+        print(json.dumps(dict(kind="preflight", check=check, at=datetime.now(timezone.utc).isoformat())),
+              file=sys.stderr, flush=True)
+
+
 def _requirements(environment: Mapping[str, Any]) -> dict[str, str]:
     requirements = environment["requirements"]
     observed: dict[str, str] = {}
@@ -140,6 +146,7 @@ def _requirements(environment: Mapping[str, Any]) -> dict[str, str]:
         if import_path not in sys.path:
             sys.path.insert(0, import_path)
     for module_name, expected_version in requirements["packages"].items():
+        _progress(environment, f"import:{module_name}")
         try:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError as exc:
@@ -635,11 +642,14 @@ def _execute_manifest(
         for directory in environment["environment"]["create_directories"]:
             Path(directory).mkdir(parents=True, exist_ok=True)
         _verify_config(document)
+        _progress(environment, "requirements")
         observed = _requirements(environment)
         completed = []
         for check in environment["preflight"]:
+            _progress(environment, check)
             _PREFLIGHTS[check]()
             completed.append(check)
+        _progress(environment, "checks_passed")
         public_environment = {
             name: value for name, value in clean_environment.items() if name not in secrets
         }

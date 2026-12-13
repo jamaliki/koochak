@@ -68,7 +68,9 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
     with pytest.raises(ValueError, match="lock_sha256"):
         admission({**marker, "lock_sha256": "0" * 64})
     stage_run(run)
-    subprocess.run(run.runner_argv(), check=True)
+    worker = subprocess.run(run.runner_argv(), check=True, text=True, capture_output=True)
+    progress = [json.loads(line) for line in worker.stderr.splitlines() if line.startswith('{"kind": "preflight"')]
+    assert [row["check"] for row in progress] == ["requirements", "uv_stage", "checks_passed"]
     proof = json.loads((out / "preflight.json").read_text())
     assert (proof["state"], proof["checks"]) == ("passed", ["uv_stage"])
     changed = tmp_path / "other.py"
