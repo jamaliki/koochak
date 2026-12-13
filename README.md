@@ -399,6 +399,12 @@ then bind eval inputs to the staged path and digest. `submit_once` records
 the submission before calling Slurm; keep its ledger on durable storage
 shared by all invocations. An uncertain response never authorizes a replay.
 
+On a run with a separate manifest reconciler, set
+`KOOCHAK_CHECKPOINT_NOTICE=spool` to publish ordinary Scruffy checkpoint
+notices without waiting for acknowledgement. An evacuation still requests
+acknowledgement, and storage errors still stop checkpoint publication.
+Existing profiles keep their strict acknowledgement policy.
+
 ```yaml
 version: 1
 id: project-gpu-v1

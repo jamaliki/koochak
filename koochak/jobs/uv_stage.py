@@ -11,6 +11,9 @@ import shutil
 import subprocess
 import tempfile
 
+from ..storage.immutable import write_immutable_file
+
+
 def _digest(file: Path) -> str:
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
@@ -49,7 +52,7 @@ def prepare_environment(script: Path, root: Path, *, python: Path, uv: Path) -> 
                             "--no-build", "--no-editable"], check=True, env=env)
             if _inputs(script) != inputs:
                 raise ValueError("Script or lock changed during installation")
-            (build / marker.name).write_text(json.dumps(recipe, sort_keys=True) + "\n")
+            write_immutable_file(build / marker.name, json.dumps(recipe, sort_keys=True).encode())
             try:
                 release.symlink_to(build.name, target_is_directory=True)
             except FileExistsError:
@@ -69,12 +72,26 @@ def script_profile(script: Path, root: Path, *, profile_id: str, variables=None,
 
     if not root.is_absolute():
         raise ValueError("The worker runtime root must be absolute")
-    release = _prefix(root, _inputs(script))
+    inputs = _inputs(script)
+    release = _prefix(root, inputs)
     values = dict(variables or {})
+    values["KOOCHAK_UV_SCRIPT_SHA256"] = inputs["script_sha256"]
+    values["KOOCHAK_UV_LOCK_SHA256"] = inputs["lock_sha256"]
     values["PATH"] = f"{release}/bin:" + values.get("PATH", "/usr/bin:/bin")
     files = (*requirements.pop("files", ()), str(release / "ready.json"))
+    preflight = ("uv_stage", *requirements.pop("preflight", ()))
     return EnvironmentProfile(profile_id, str(release / "bin/python"), values, files=files,
-                              **requirements)
+                              preflight=preflight, **requirements)
+
+
+def check_runtime() -> None:
+    """Check the worker's active venv against its launch manifest."""
+    import sys
+
+    record = json.loads((Path(sys.prefix) / "ready.json").read_text())
+    for key in ("script_sha256", "lock_sha256"):
+        if record.get(key) != os.environ[f"KOOCHAK_UV_{key.upper()}"]:
+            raise ValueError(f"The uv environment differs from the launch manifest: {key}")
 
 
 def main() -> None:

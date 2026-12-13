@@ -280,6 +280,28 @@ def test_checkpoint_publication_uses_a_stable_scruffy_event_id(
     )
 
 
+def test_spooled_notice_preserves_evacuation_ack(monkeypatch, tmp_path):
+    from koochak.storage import checkpoint
+
+    file = tmp_path / "step000000007.pt"
+    checkpoint.save({"step": 7}, str(file))
+    monkeypatch.setenv("SCRUFFY_ROOT", "/shared/scruffy")
+    monkeypatch.setenv("SCRUFFY_JOB_ID", "job-1")
+    monkeypatch.setenv("KOOCHAK_CHECKPOINT_NOTICE", "spool")
+    module = types.ModuleType("scruffy")
+    module.publish_event = mock.Mock(side_effect=OSError("offline"))
+    monkeypatch.setitem(sys.modules, "scruffy", module)
+    hooks = make_scruffy_hooks()
+    ctx = {"rank": 0, "world_size": 1, "step": 7}
+    with pytest.warns(RuntimeWarning, match="training will continue"):
+        _call(hooks, "on_checkpoint", str(file), {}, ctx)
+    assert "wait" not in module.publish_event.call_args.kwargs
+    module.publish_event.side_effect = None
+    module.publish_event.return_value = {"state": "accepted", "acknowledged": True}
+    _call(hooks, "on_checkpoint", str(file), {}, dict(ctx, evacuation_requested=True))
+    assert module.publish_event.call_args.kwargs["wait"] is True
+
+
 def test_scruffy_checkpoint_ack_wait_override_is_checkpoint_only(
     monkeypatch, tmp_path
 ) -> None:

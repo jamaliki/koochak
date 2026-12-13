@@ -27,6 +27,7 @@ from ..storage.artifact import (
     artifact_publication,
     validate_artifact,
 )
+from .uv_stage import check_runtime
 
 
 class PreflightError(RuntimeError):
@@ -272,6 +273,7 @@ assert result.item() == 1
 
 
 _PREFLIGHTS = {
+    "uv_stage": check_runtime,
     "c_compiler": _c_compiler,
     "cuda": _cuda,
     "torch_compile": _torch_compile,

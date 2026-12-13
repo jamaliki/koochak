@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 
 from ..storage.immutable import write_immutable_file
 from ..storage.stage import validate_publication
-from .backends import submit_pazuzu
+from .backends import prepare_pazuzu_job
 
 _READ = """import sys
 try:
@@ -66,10 +66,12 @@ async def submit_once(client, run, resources, *, ledger: Path):
     # The create-only winner submits. A crash at any point leaves the request
     # uncertain until a scheduler record confirms acceptance.
     claim = folder / "submit"
-    first = write_immutable_file(claim, name.encode())
-    if first:
-        handle = await submit_pazuzu(client, replace(run, name=name), resources=resources,
-                                     log_dir=run.run_dir)
+    prepared = None
+    if not claim.exists():
+        prepared = await prepare_pazuzu_job(client, replace(run, name=name),
+                                            resources=resources, log_dir=run.run_dir)
+    if prepared is not None and write_immutable_file(claim, name.encode()):
+        handle = await client.submit_slurm(prepared)
         job = str(handle.job_id)
     else:
         # Include the preceding day for cluster timezone differences.

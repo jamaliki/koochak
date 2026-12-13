@@ -364,6 +364,7 @@ def make_event_hooks(
     progress_interval_s: float = 30,
     clock: Clock = time.monotonic,
     strict_artifact_publish: bool = False,
+    spool_checkpoint: Publish | None = None,
 ) -> Dict[str, List[Callable]]:
     """Map Koochak hooks to bounded ``workload.*`` coordination events.
 
@@ -387,10 +388,10 @@ def make_event_hooks(
     last_step: object = None
     publisher_warning_emitted = False
 
-    def send(kind: str, data: Dict[str, object], *, strict: bool = False) -> None:
+    def send(kind: str, data: Dict[str, object], *, strict: bool = False, sink: Publish = publish) -> None:
         nonlocal publisher_warning_emitted
         try:
-            publish(kind, data)
+            sink(kind, data)
         except Exception as exc:
             if strict:
                 raise
@@ -480,7 +481,10 @@ def make_event_hooks(
         strict = strict_artifact_publish and isinstance(
             data.get("publication"), Mapping
         )
-        send("workload.artifact", data, strict=strict)
+        if spool_checkpoint is not None and not ctx.get("evacuation_requested"):
+            send("workload.artifact", data, sink=spool_checkpoint)
+        else:
+            send("workload.artifact", data, strict=strict)
 
     def on_resume_checkpoint(
         checkpoint_path: str,
@@ -614,7 +618,11 @@ def make_scruffy_hooks(
             256,
         )
 
-    def publish(kind: str, data: Dict[str, object]) -> object:
+    delivery = os.environ.get("KOOCHAK_CHECKPOINT_NOTICE", "acknowledged")
+    if delivery not in {"acknowledged", "spool"}:
+        raise ValueError("KOOCHAK_CHECKPOINT_NOTICE must be acknowledged or spool")
+
+    def publish(kind: str, data: Dict[str, object], *, acknowledge: bool = True) -> object:
         event_id = None
         publication = data.get("publication")
         if kind == "workload.artifact" and isinstance(publication, Mapping):
@@ -626,7 +634,7 @@ def make_scruffy_hooks(
                 ).hexdigest()
                 event_id = f"koochak-checkpoint-{identity}"
         wait_for_ack = (
-            artifact_ack_timeout_s is not None
+            acknowledge and artifact_ack_timeout_s is not None
             and kind == "workload.artifact"
             and isinstance(publication, Mapping)
         )
@@ -690,4 +698,6 @@ def make_scruffy_hooks(
         progress_interval_s=progress_interval_s,
         clock=clock,
         strict_artifact_publish=artifact_ack_timeout_s is not None,
+        spool_checkpoint=(lambda kind, data: publish(kind, data, acknowledge=False))
+        if delivery == "spool" else None,
     )

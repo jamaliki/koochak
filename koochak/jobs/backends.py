@@ -96,6 +96,12 @@ async def submit_pazuzu(
 ) -> Any:
     """Stage a prepared run and submit it with a ``PazuzuClient``."""
 
+    job = await prepare_pazuzu_job(client, prepared, resources=resources, log_dir=log_dir)
+    return await client.submit_slurm(job)
+
+
+async def prepare_pazuzu_job(client: Any, prepared: PreparedRun, *, resources: Any, log_dir: str) -> Any:
+    """Stage the immutable launch files without submitting a scheduler request."""
     try:
         from pazuzu import SlurmJob
     except ImportError as exc:
@@ -103,7 +109,7 @@ async def submit_pazuzu(
 
     for artifact in prepared.artifacts:
         await _stage_artifact(client, prepared.python, artifact)
-    job = SlurmJob(
+    return SlurmJob(
         name=prepared.name,
         argv=prepared.runner_argv(),
         cwd=prepared.cwd,
@@ -111,7 +117,6 @@ async def submit_pazuzu(
         resources=resources,
         environment={},
     )
-    return await client.submit_slurm(job)
 
 
 def submit_scruffy(

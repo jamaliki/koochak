@@ -52,7 +52,8 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
                       cwd=str(tmp_path), run_dir=str(out))
     stage_run(run)
     subprocess.run(run.runner_argv(), check=True)
-    assert json.loads((out / "preflight.json").read_text())["state"] == "passed"
+    proof = json.loads((out / "preflight.json").read_text())
+    assert (proof["state"], proof["checks"]) == ("passed", ["uv_stage"])
     changed = tmp_path / "other.py"
     changed.write_text(script.read_text().replace('dependencies = []', 'dependencies = ["pytest"]'))
     Path(f"{changed}.lock").write_bytes(Path(f"{script}.lock").read_bytes())
