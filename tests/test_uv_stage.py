@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import pytest
 
@@ -60,3 +61,25 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         prepare_environment(changed, root, python=base, uv=Path(uv))
     assert not Path(script_profile(changed, root, profile_id="other").python).exists()
+
+
+def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path):
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is required for the locked wheel integration test")
+    wheel = tmp_path / "stage_probe-1.0-py3-none-any.whl"
+    info = "stage_probe-1.0.dist-info"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("stage_probe.py", "VALUE = 31\n")
+        archive.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: stage-probe\nVersion: 1.0\n")
+        archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        archive.writestr(f"{info}/RECORD", "".join(f"{name},,\n" for name in [*archive.namelist(), f"{info}/RECORD"]))
+    script = tmp_path / "worker.py"
+    script.write_text('# /// script\n# requires-python = ">=3.10"\n# dependencies = ["stage-probe"]\n'
+                      f'# [tool.uv.sources]\n# stage-probe = {{ path = "{wheel.name}" }}\n# ///\n')
+    subprocess.run([uv, "lock", "--offline", "--script", script, "--python", sys.executable], check=True)
+    root = tmp_path / "release"
+    prepared = prepare_environment(script, root, python=Path(sys.executable), uv=Path(uv))
+    profile = script_profile(script, root, profile_id="wheel")
+    assert Path(profile.python) == prepared / "bin/python"
+    subprocess.run([profile.python, "-I", "-c", "import stage_probe; assert stage_probe.VALUE == 31"], check=True)
