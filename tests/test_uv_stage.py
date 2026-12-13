@@ -80,7 +80,7 @@ def test_locked_job_runs_without_uv_or_training_packages(tmp_path):
 
 
 @pytest.mark.parametrize("project", [False, True])
-def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path, project):
+def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path, project, monkeypatch):
     uv = shutil.which("uv")
     if not uv:
         pytest.skip("uv is required for the locked wheel integration test")
@@ -103,7 +103,10 @@ def test_sync_installs_the_locked_wheel_in_the_worker_interpreter(tmp_path, proj
         target = ["--project", tmp_path]
     subprocess.run([uv, "lock", "--offline", *target, "--python", sys.executable], check=True)
     root = tmp_path / "release"
+    cache = tmp_path / "package-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
     prepared = prepare_environment(script, root, python=Path(sys.executable), uv=Path(uv))
+    assert (cache / "CACHEDIR.TAG").is_file()
     profile = script_profile(script, root, profile_id="wheel")
     assert Path(profile.python) == prepared / "bin/python"
     subprocess.run([profile.python, "-I", "-c", "import stage_probe; assert stage_probe.VALUE == 31"], check=True)

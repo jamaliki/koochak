@@ -47,6 +47,10 @@ def prepare_environment(script: Path, root: Path, *, python: Path, uv: Path) -> 
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith(("UV_", "PYTHON", "PIP_", "CONDA_"))
                    and key != "VIRTUAL_ENV"}
+            if cache := os.environ.get("UV_CACHE_DIR"):
+                if not Path(cache).is_absolute():
+                    raise ValueError("UV_CACHE_DIR must be an absolute path")
+                env["UV_CACHE_DIR"] = cache
             env["VIRTUAL_ENV"] = str(build)
             common = ["--no-config", "--no-python-downloads", "--python", str(python)]
             subprocess.run([uv, "venv", *common, str(build)], check=True, env=env)
