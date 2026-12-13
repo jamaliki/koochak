@@ -1,6 +1,11 @@
 import asyncio
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
+import shlex
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,3 +56,38 @@ def test_missing_publication_is_distinct_from_storage_failure():
     assert asyncio.run(standalone.read_publication(client, source, python="/bin/python")) is None
     with pytest.raises(RuntimeError):
         asyncio.run(standalone.read_publication(client, source, python="/bin/python"))
+
+
+def test_exact_milestone_admission_ignores_the_running_producer(tmp_path):
+    from koochak.storage.stage import stage_checkpoint
+
+    async def read(command):
+        observed = subprocess.run(shlex.split(command), capture_output=True, text=True)
+        return result(observed.stdout, observed.returncode)
+
+    # This client has no scheduler API. Admission must not query the training job.
+    client = SimpleNamespace(read=read)
+    orphan = tmp_path / "step000070000.pt"
+    orphan.write_bytes(b"unpublished")
+    source = tmp_path / "step000100000.pt"
+    staged = tmp_path / "verified" / source.name
+    step105 = tmp_path / "step000105000.pt"
+    def publish(file, data):
+        file.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        Path(f"{file}.ready.json").write_text(json.dumps(dict(v=1, artifact_id=f"checkpoint/{file.name}",
+            path=str(file), manifest_path=f"{file}.ready.json", size_bytes=len(data), sha256=digest)))
+        return digest
+    def gate(file, staged=None):
+        return asyncio.run(standalone.checkpoint_gate(client, file, python=sys.executable, staged=staged))
+
+    expected = publish(source, b"100k weights")
+    publish(step105, b"later weights")
+    assert gate(orphan).waiting_for == Path(f"{orphan}.ready.json")
+    assert gate(source).sha256 == expected
+    assert gate(source, staged).waiting_for == Path(f"{staged}.ready.json")
+    stage_checkpoint(source, staged, expected)
+    assert gate(source, staged).sha256 == expected
+    publish(source, b"changed producer publication")
+    with pytest.raises(ValueError, match="staged receipt differs"):
+        gate(source, staged)

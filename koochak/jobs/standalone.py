@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -36,6 +36,28 @@ async def read_publication(client, source: Path, *, python: str):
     if result.exit_code:
         raise RuntimeError(result.stderr or "Checkpoint manifest read failed")
     return validate_publication(source, json.loads(result.stdout))
+
+
+@dataclass(frozen=True)
+class CheckpointGate:
+    sha256: str | None
+    waiting_for: Path | None
+
+
+async def checkpoint_gate(client, source: Path, *, python: str, staged: Path | None = None) -> CheckpointGate:
+    """Admit a verifier on the source receipt, or an eval on its matching staged receipt."""
+    if staged is not None and (staged == source or staged.name != source.name):
+        raise ValueError("The staged path must name a separate copy of the exact checkpoint")
+    original = await read_publication(client, source, python=python)
+    if original is None:
+        return CheckpointGate(None, Path(f"{source}.ready.json"))
+    if staged is not None:
+        checked = await read_publication(client, staged, python=python)
+        if checked is None:
+            return CheckpointGate(None, Path(f"{staged}.ready.json"))
+        if any(checked[key] != original[key] for key in ("size_bytes", "sha256")):
+            raise ValueError("The staged receipt differs from the checkpoint publication")
+    return CheckpointGate(original["sha256"], None)
 
 
 async def _accepted_job(client, name, since):
