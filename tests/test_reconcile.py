@@ -21,7 +21,8 @@ def test_restart_admits_the_cpu_gate_while_training_runs_and_keeps_healthy_sibli
     gate = {"task_id": "train", "kind": "artifact", "artifact_id": "checkpoint/step000100000.pt"}
     needs = ({"task_id": "verify", "condition": "succeeded"},)
     flow = PreparedWorkflow("request", "example", "project", (
-        task("train"), task("verify", wait_for=(gate,)), task("a", needs=needs), task("b", needs=needs)))
+        task("train"), task("verify", wait_for=(gate,)), task("a", needs=needs), task("b", needs=needs),
+        task("final", needs=({"task_id": "b", "condition": "succeeded"},))))
     monkeypatch.setattr(standalone, "prepare_pazuzu_job", AsyncMock(return_value="staged job"))
     ids = iter(["1", "2", "3", "4"])
     async def submit(_job):
@@ -46,6 +47,7 @@ def test_restart_admits_the_cpu_gate_while_training_runs_and_keeps_healthy_sibli
     states.update({"3": "COMPLETED", "4": "FAILED"})
     rows = tick()
     assert (rows["a"]["state"], rows["b"]["state"]) == ("succeeded", "failed")
+    assert rows["final"]["state"] == "blocked" and "b failed" in rows["final"]["reason"]
     assert tick()["a"] == rows["a"]
     assert client.submit_slurm.await_count == 4
 

@@ -57,12 +57,18 @@ async def _blocker(task, rows, artifact_blocker, runtime_blocker):
         state = rows[upstream]["state"]
         if state == "succeeded" or edge["condition"] == "terminal" and state == "failed":
             continue
-        return f"Waiting for {upstream} ({state})"
+        if state == "failed":
+            return "blocked", f"{upstream} failed; this task requires its success"
+        return "waiting", f"Waiting for {upstream} ({state})"
     for edge in task.wait_for:
         reason = await artifact_blocker(edge["task_id"], edge["artifact_id"])
         if reason is not None:
-            return reason
-    return await runtime_blocker(task)
+            producer = rows[edge["task_id"]]["state"]
+            if producer in {"succeeded", "failed"}:
+                return "blocked", f"{reason}; producer {edge['task_id']} has {producer}"
+            return "waiting", reason
+    reason = await runtime_blocker(task)
+    return ("waiting", reason) if reason is not None else None
 
 
 def _pin_plan(workflow, resources, ledger):
@@ -127,9 +133,9 @@ async def reconcile_once(workflow: PreparedWorkflow, *, client, ledger: Path, re
         if row["state"] != "unsubmitted":
             continue
         try:
-            reason = await _blocker(task, rows, artifact_blocker, runtime_blocker)
-            if reason is not None:
-                row.update(state="waiting", reason=reason)
+            blocker = await _blocker(task, rows, artifact_blocker, runtime_blocker)
+            if blocker is not None:
+                row.update(state=blocker[0], reason=blocker[1])
             elif not admit:
                 row.update(state="ready")
             else:
