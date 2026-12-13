@@ -22,3 +22,6 @@ package-dir = {"" = "."}
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["koochak*"]
+
+[tool.setuptools.package-data]
+"koochak.storage" = ["stage.py.lock"]

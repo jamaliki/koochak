@@ -1,0 +1,80 @@
+"""Submit known-ready stages once through Pazuzu, with a durable local intent."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+import hashlib
+import json
+from pathlib import Path
+import shlex
+from datetime import datetime, timezone, timedelta
+
+from ..storage.immutable import write_immutable_file
+from ..storage.stage import validate_publication
+from .backends import submit_pazuzu
+
+_READ = """import sys
+try:
+    with open(sys.argv[1], 'rb') as stream:
+        data = stream.read(16385)
+except FileNotFoundError:
+    sys.exit(44)
+if len(data) > 16384:
+    sys.exit('oversized ready manifest')
+sys.stdout.buffer.write(data)
+"""
+
+
+async def read_publication(client, source: Path, *, python: str):
+    """Read one small sidecar on the submit host. Only a missing file means waiting."""
+    result = await client.read(shlex.join([python, "-I", "-c", _READ, f"{source}.ready.json"]))
+    if result.exit_code == 44:
+        return None
+    if result.exit_code:
+        raise RuntimeError(result.stderr or "Checkpoint manifest read failed")
+    return validate_publication(source, json.loads(result.stdout))
+
+
+async def _accepted_job(client, name, since):
+    live = await client.read(f'squeue -h -u "$USER" --name={name} -o "%i|%j"')
+    history = await client.read(f'sacct -nPX -u "$USER" --name={name} -S {since} '
+                                '--format=JobIDRaw,JobName%80')
+    if live.exit_code or history.exit_code:
+        raise RuntimeError("Cannot reconcile the Slurm submission")
+    ids = set()
+    for row in (live.stdout + "\n" + history.stdout).splitlines():
+        if row.strip():
+            job, observed = row.strip().split("|")
+            if observed.strip() == name and job.strip().isdigit():
+                ids.add(job.strip())
+    if len(ids) > 1:
+        raise RuntimeError(f"More than one Slurm job matches {name}")
+    return next(iter(ids), None)
+
+
+async def submit_once(client, run, resources, *, ledger: Path):
+    """Persist intent before sbatch. Return None when Slurm acceptance is uncertain."""
+    spec = json.dumps([run.manifest_sha256, asdict(resources)], sort_keys=True)
+    name = "kc-" + hashlib.sha256(spec.encode()).hexdigest()[:32]
+    folder = ledger / run.name
+    folder.mkdir(parents=True, exist_ok=True)
+    spec_file = folder / "request.json"
+    write_immutable_file(spec_file, spec.encode())
+    job_file = folder / "job-id"
+    if job_file.is_file():
+        return job_file.read_text().strip()
+    # The create-only winner submits. A crash at any point leaves the request
+    # uncertain until a scheduler record confirms acceptance.
+    claim = folder / "submit"
+    first = write_immutable_file(claim, name.encode())
+    if first:
+        handle = await submit_pazuzu(client, replace(run, name=name), resources=resources,
+                                     log_dir=run.run_dir)
+        job = str(handle.job_id)
+    else:
+        # Include the preceding day for cluster timezone differences.
+        start = datetime.fromtimestamp(claim.stat().st_mtime, timezone.utc) - timedelta(days=1)
+        job = await _accepted_job(client, name, start.strftime("%Y-%m-%d"))
+    if job is not None:
+        write_immutable_file(job_file, job.encode())
+    return job

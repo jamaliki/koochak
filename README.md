@@ -376,6 +376,29 @@ versions, named secret inputs, cache directories, and built-in checks. Unknown
 fields and OmegaConf environment interpolation are rejected. Secret values are
 read only inside the worker and are never written to the profile or manifest.
 
+For a uv-managed stage, declare dependencies in its script and commit the
+adjacent lock from `uv lock --script SCRIPT`. Before submission, run
+`python -m koochak.jobs.uv_stage SCRIPT RELEASE_ROOT --python /absolute/python --uv /absolute/uv`
+on a CPU build worker. The script and lock select a release under that root.
+Use a separate root per platform, base Python build and native toolchain.
+Use a shared filesystem that supports symlinks and atomic create. Keep both
+the release link and its build directory until every consumer has finished.
+Builds require locked wheels; publish custom extensions to an immutable
+wheel index first. Do not add another runtime's site-packages to PYTHONPATH.
+
+Pass `script_profile(script, root, profile_id=..., preflight=...)` from
+`koochak.jobs.uv_stage` to the ordinary `prepare_run` for that stage.
+The worker launches the prepared interpreter directly. It does not resolve
+packages, load a module, or wait for a build or checkpoint. A host profile
+still owns compilers, CUDA, secrets and required files.
+
+For standalone consumers, `koochak.jobs.standalone.read_publication` reads
+one numbered manifest through Pazuzu. A missing manifest leaves the work
+unsubmitted. Submit `koochak.storage.stage` on a CPU with the observed SHA,
+then bind eval inputs to the staged path and digest. `submit_once` records
+the submission before calling Slurm; keep its ledger on durable storage
+shared by all invocations. An uncertain response never authorizes a replay.
+
 ```yaml
 version: 1
 id: project-gpu-v1
