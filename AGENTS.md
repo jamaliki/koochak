@@ -4,6 +4,12 @@ This doc tracks incremental design decisions and changes from the initial design
 
 ## Important things to keep in mind
 
+- Prepare uv script environments on CPU before submission. Keep their release
+  roots separate by platform and toolchain. The checkpoint verifier reads an
+  exact publication and never waits for training to exit.
+- Keep the source SHA in the eval plan after staging. Match each report to
+  its own protocol and the saved control before marking it complete.
+
 - Execution profile package defaults use a factory so Python 3.11 can import
   the dataclass. Keep this covered by the profile tests.
 - Periodic and terminal DDP checkpoints gather every rank's RNG state. Gathering

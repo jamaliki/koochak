@@ -242,6 +242,10 @@ def exact_scruffy(monkeypatch: pytest.MonkeyPatch):
         f"acceptance test requires Scruffy {SCRUFFY_COMMIT}, got {revision.stdout.strip()}"
     )
 
+    # Earlier runner tests import a one-file Scruffy stub in this interpreter.
+    for name in tuple(sys.modules):
+        if name == "scruffy" or name.startswith("scruffy."):
+            monkeypatch.delitem(sys.modules, name)
     sys.path.insert(0, str(package_root))
     monkeypatch.setenv("PYTHONPATH", str(package_root))
 

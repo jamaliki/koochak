@@ -376,6 +376,55 @@ versions, named secret inputs, cache directories, and built-in checks. Unknown
 fields and OmegaConf environment interpolation are rejected. Secret values are
 read only inside the worker and are never written to the profile or manifest.
 
+For a uv-managed stage, declare dependencies in its script and commit the
+adjacent lock from `uv lock --script SCRIPT`. Before submission, run
+`python -m koochak.jobs.uv_stage SCRIPT RELEASE_ROOT --python /absolute/python --uv /absolute/uv`
+on a CPU build worker. The script and lock select a release under that root.
+Use a separate root per platform, base Python build and native toolchain.
+Use a shared filesystem that supports symlinks and atomic create. Keep both
+the release link and its build directory until every consumer has finished.
+Builds require locked wheels; publish custom extensions to an immutable
+wheel index first. Do not add another runtime's site-packages to PYTHONPATH.
+
+Pass `script_profile(script, root, profile_id=..., preflight=...)` from
+`koochak.jobs.uv_stage` to the ordinary `prepare_run` for that stage.
+The worker launches the prepared interpreter directly. It does not resolve
+packages, load a module, or wait for a build or checkpoint. A host profile
+still owns compilers, CUDA, secrets and required files.
+
+For platform restrictions or transitive wheel overrides, pass a
+`pyproject.toml` with its sibling `uv.lock` to the same preparation and
+profile functions. Script locks remain sufficient for simpler workers.
+CPU preparation honors an explicit, absolute `UV_CACHE_DIR`; it does not
+inherit resolver or Python-path overrides. Choose the installed environment's
+mount by measuring a cold worker start separately from package installation.
+
+For standalone consumers, `koochak.jobs.standalone.read_publication` reads
+one numbered manifest through Pazuzu. A missing manifest leaves the work
+unsubmitted. Submit `koochak.storage.stage` on a CPU with the observed SHA,
+then bind eval inputs to the staged path and digest. `submit_once` records
+the submission before calling Slurm; keep its ledger on durable storage
+shared by all invocations. An uncertain response never authorizes a replay.
+
+For a standalone workflow, call `koochak.jobs.reconcile.reconcile_once`
+on a publication notice or from a low-rate submit-host timer. Use
+`standalone.checkpoint_gate` for the source/staged SHA check and
+`standalone.locked_runtime_blocker` to check the worker's pinned environment
+before submission. A missing input returns a named blocker. A corrupt input
+blocks that branch. Query with `admit=False` to observe without submitting.
+Persist the source SHA when admitting the verifier. Pass it as
+`expected_sha256` when admitting consumers of the verified copy, so source
+retention cannot strand a staged eval. A milestone audit takes a protocol
+digest per report ID and checks each report's saved-control identity.
+See [checkpoint-triggered evaluation](specs/checkpoint-evaluation.md) for the
+lifecycle, state records, report audit and rollout gates.
+
+On a run with a separate manifest reconciler, set
+`KOOCHAK_CHECKPOINT_NOTICE=spool` to publish ordinary Scruffy checkpoint
+notices without waiting for acknowledgement. An evacuation still requests
+acknowledgement, and storage errors still stop checkpoint publication.
+Existing profiles keep their strict acknowledgement policy.
+
 ```yaml
 version: 1
 id: project-gpu-v1

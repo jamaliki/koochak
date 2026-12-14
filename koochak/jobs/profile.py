@@ -18,7 +18,7 @@ _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _PACKAGE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
 _PLACEHOLDERS = {"cwd", "run_dir"}
-PREFLIGHTS = frozenset({"c_compiler", "cuda", "torch_compile"})
+PREFLIGHTS = frozenset({"c_compiler", "cuda", "torch_compile", "uv_stage"})
 
 # These values belong to the scheduler or host runtime, not to a submitted
 # profile. The runner always preserves them and applies them after profile data.
