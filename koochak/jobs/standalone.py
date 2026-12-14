@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import re
 import shlex
 from datetime import datetime, timezone, timedelta
 
@@ -68,17 +69,26 @@ class CheckpointGate:
     waiting_for: Path | None
 
 
-async def checkpoint_gate(client, source: Path, *, python: str, staged: Path | None = None) -> CheckpointGate:
+async def checkpoint_gate(client, source: Path, *, python: str, staged: Path | None = None,
+                          expected_sha256: str | None = None) -> CheckpointGate:
     """Admit a verifier on the source receipt, or an eval on its matching staged receipt."""
     if staged is not None and (staged == source or staged.name != source.name):
         raise ValueError("The staged path must name a separate copy of the exact checkpoint")
+    if expected_sha256 is not None and not re.fullmatch("[0-9a-f]{64}", expected_sha256):
+        raise ValueError("Expected a checkpoint SHA256")
     original = await read_publication(client, source, python=python)
-    if original is None:
+    if original is None and (staged is None or expected_sha256 is None):
         return CheckpointGate(None, Path(f"{source}.ready.json"))
+    if original is not None and expected_sha256 is not None and original["sha256"] != expected_sha256:
+        raise ValueError("The checkpoint publication differs from the pinned SHA256")
     if staged is not None:
         checked = await read_publication(client, staged, python=python)
         if checked is None:
             return CheckpointGate(None, Path(f"{staged}.ready.json"))
+        if original is None:
+            if checked["sha256"] != expected_sha256:
+                raise ValueError("The staged receipt differs from the pinned SHA256")
+            return CheckpointGate(expected_sha256, None)
         if any(checked[key] != original[key] for key in ("size_bytes", "sha256")):
             raise ValueError("The staged receipt differs from the checkpoint publication")
     return CheckpointGate(original["sha256"], None)
@@ -88,7 +98,7 @@ async def _accepted_job(client, name, since):
     live = await client.read(f'squeue -h -u "$USER" --name={name} -o "%i|%j"')
     history = await client.read(f'sacct -nPX -u "$USER" --name={name} -S {since} '
                                 '--format=JobIDRaw,JobName%80')
-    if live.exit_code or history.exit_code:
+    if live.exit_code or history.exit_code or live.stdout_truncated or history.stdout_truncated:
         raise RuntimeError("Cannot reconcile the Slurm submission")
     ids = set()
     for row in (live.stdout + "\n" + history.stdout).splitlines():

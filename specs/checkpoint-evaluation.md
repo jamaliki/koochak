@@ -102,7 +102,11 @@ The JSON result includes each job ID, elapsed time, reason, log paths and
 manifest SHA. The caller owns the durable timer and explicit retry policy;
 this function cannot restart a terminal attempt. A scheduler success does
 not certify matched results: run `storage.matched.audit_milestone` on the
-declared reports and saved control before reporting completion.
+declared reports before reporting completion. Each `MatchedReport` pins its
+own protocol and saved control file. The JSON report's `saved_control_sha256`
+identifies those saved report bytes, separately from any control checkpoint
+digest. For an older report format, use its schema-aware verifier; do not
+rename a checkpoint digest to satisfy this check.
 
 On each pass:
 

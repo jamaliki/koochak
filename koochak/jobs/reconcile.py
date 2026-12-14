@@ -52,6 +52,7 @@ async def _observe(client, run, resources, ledger):
 
 
 async def _blocker(task, rows, artifact_blocker, runtime_blocker):
+    waiting = None
     for edge in task.needs:
         upstream = edge["task_id"]
         state = rows[upstream]["state"]
@@ -59,12 +60,16 @@ async def _blocker(task, rows, artifact_blocker, runtime_blocker):
             continue
         if state == "failed":
             return "blocked", f"{upstream} failed; this task requires its success"
-        return "waiting", f"Waiting for {upstream} ({state})"
+        if state == "blocked":
+            return "blocked", f"{upstream}: {rows[upstream]['reason']}"
+        waiting = waiting or f"Waiting for {upstream} ({state})"
+    if waiting:
+        return "waiting", waiting
     for edge in task.wait_for:
         reason = await artifact_blocker(edge["task_id"], edge["artifact_id"])
         if reason is not None:
             producer = rows[edge["task_id"]]["state"]
-            if producer in {"succeeded", "failed"}:
+            if producer in {"succeeded", "failed", "blocked"}:
                 return "blocked", f"{reason}; producer {edge['task_id']} has {producer}"
             return "waiting", reason
     reason = await runtime_blocker(task)
@@ -76,7 +81,7 @@ def _pin_plan(workflow, resources, ledger):
     if len({t.run.run_dir for t in tasks}) != len(tasks):
         raise ValueError("Each standalone task requires its own run directory")
     graph = {t.task_id: {e["task_id"] for e in (*t.needs, *t.wait_for)} for t in tasks}
-    TopologicalSorter(graph).prepare()
+    order = tuple(TopologicalSorter(graph).static_order())
     if set(resources) != set(graph):
         raise ValueError("Supply Slurm resources for each task in the plan")
     plan = {}
@@ -88,6 +93,7 @@ def _pin_plan(workflow, resources, ledger):
                                   needs=[dict(v) for v in task.needs], wait_for=[dict(v) for v in task.wait_for])
     write_immutable_file(ledger / "workflow.json", _encode(dict(workflow=workflow.workflow_id,
                          project=workflow.project_id, request=workflow.request_id, tasks=plan)))
+    return order
 
 
 async def _metrics(client, filename):
@@ -115,7 +121,7 @@ async def reconcile_once(workflow: PreparedWorkflow, *, client, ledger: Path, re
     evidence. A task with a terminal receipt cannot submit again.
     """
     tasks = workflow.tasks
-    _pin_plan(workflow, resources, ledger)
+    order = _pin_plan(workflow, resources, ledger)
     metric_files = metric_files or {}
     if set(metric_files) - set(resources) or any(not Path(f).is_absolute() for f in metric_files.values()):
         raise ValueError("Metrics require a planned task and an absolute JSONL path")
@@ -128,8 +134,9 @@ async def reconcile_once(workflow: PreparedWorkflow, *, client, ledger: Path, re
             observed = dict(state="unknown", reason=f"Cannot reconcile job: {exc}")
         rows[key] = {**(observed or {"state": "unsubmitted"}), "run_dir": task.run.run_dir,
                      "manifest_sha256": task.run.manifest_sha256}
-    for task in tasks:
-        key, row = task.task_id, rows[task.task_id]
+    by_id = {task.task_id: task for task in tasks}
+    for key in order:
+        task, row = by_id[key], rows[key]
         if row["state"] != "unsubmitted":
             continue
         try:

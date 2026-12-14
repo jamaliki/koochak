@@ -26,8 +26,8 @@ class Resources:
     gpus: int = 1
 
 
-def result(stdout="", code=0):
-    return SimpleNamespace(stdout=stdout, exit_code=code, stderr="")
+def result(stdout="", code=0, truncated=False):
+    return SimpleNamespace(stdout=stdout, exit_code=code, stderr="", stdout_truncated=truncated)
 
 
 def test_lost_ack_never_replays_sbatch(tmp_path, monkeypatch):
@@ -42,6 +42,10 @@ def test_lost_ack_never_replays_sbatch(tmp_path, monkeypatch):
         reconcile()
     assert reconcile() is None
     name = (tmp_path / "evaluate/submit").read_text()
+    client.read.side_effect = [result(), result(f"123|{name}\n", truncated=True)]
+    with pytest.raises(RuntimeError, match="Cannot reconcile"):
+        reconcile()
+    assert not (tmp_path / "evaluate/job-id").exists()
     client.read.side_effect = [result(), result(f"123|{name}\n")]
     assert reconcile() == "123"
     assert reconcile() == "123"
@@ -78,8 +82,9 @@ def test_exact_milestone_admission_ignores_the_running_producer(tmp_path):
         Path(f"{file}.ready.json").write_text(json.dumps(dict(v=1, artifact_id=f"checkpoint/{file.name}",
             path=str(file), manifest_path=f"{file}.ready.json", size_bytes=len(data), sha256=digest)))
         return digest
-    def gate(file, staged=None):
-        return asyncio.run(standalone.checkpoint_gate(client, file, python=sys.executable, staged=staged))
+    def gate(file, staged=None, expected=None):
+        return asyncio.run(standalone.checkpoint_gate(client, file, python=sys.executable, staged=staged,
+                                                      expected_sha256=expected))
 
     expected = publish(source, b"100k weights")
     publish(step105, b"later weights")
@@ -88,6 +93,12 @@ def test_exact_milestone_admission_ignores_the_running_producer(tmp_path):
     assert gate(source, staged).waiting_for == Path(f"{staged}.ready.json")
     stage_checkpoint(source, staged, expected)
     assert gate(source, staged).sha256 == expected
+    source.unlink()
+    Path(f"{source}.ready.json").unlink()
+    assert gate(source, staged).sha256 is None
+    assert gate(source, staged, expected).sha256 == expected
+    with pytest.raises(ValueError, match="pinned SHA256"):
+        gate(source, staged, "b" * 64)
     publish(source, b"changed producer publication")
     with pytest.raises(ValueError, match="staged receipt differs"):
         gate(source, staged)

@@ -412,6 +412,10 @@ on a publication notice or from a low-rate submit-host timer. Use
 `standalone.locked_runtime_blocker` to check the worker's pinned environment
 before submission. A missing input returns a named blocker. A corrupt input
 blocks that branch. Query with `admit=False` to observe without submitting.
+Persist the source SHA when admitting the verifier. Pass it as
+`expected_sha256` when admitting consumers of the verified copy, so source
+retention cannot strand a staged eval. A milestone audit takes a protocol
+digest per report ID and checks each report's saved-control identity.
 See [checkpoint-triggered evaluation](specs/checkpoint-evaluation.md) for the
 lifecycle, state records, report audit and rollout gates.
 
