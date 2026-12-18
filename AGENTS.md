@@ -317,6 +317,8 @@ Done recently
 - Preemptible jobs: one `preemptible` flag on `prepare_run` keeps the training config, launch manifest, and Scruffy recovery policy consistent; the runner turns SIGUSR1 into a request file, so the request never kills a process, and single-process, `torchrun`, and multi-node runs all evacuate the same way.
 
 Open TODOs (authoritative)
+- Launch planning [DONE]: share one runner snapshot per fixed-source plan,
+  check Scruffy JSON before staging and batch each Pazuzu run's immutable files.
 - Storage abstraction (`specs/storage-abstraction.md`)
   - Phase 1: write-once `Store`, `LocalStore`, pluggable schemes, shard index/writer/plan, storage probe [DONE]
   - Phase 2: `StoreProfile`, `copy_objects` transfer engine, probe cold/cached/range-parallel measurements [DONE]

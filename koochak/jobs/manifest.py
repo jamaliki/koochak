@@ -9,6 +9,8 @@ import posixpath
 import re
 import zipfile
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -67,6 +69,28 @@ def _runtime_package() -> bytes:
             info.external_attr = 0o644 << 16
             archive.writestr(info, source.read_bytes())
     return output.getvalue()
+
+
+_snapshot: ContextVar[tuple[bytes, str] | None] = ContextVar("runner_snapshot", default=None)
+
+
+def _build_runtime() -> tuple[bytes, str]:
+    content = _runtime_package()
+    return content, _sha256(content)
+
+
+@contextmanager
+def runtime_snapshot():
+    """Freeze the runner bytes while building one plan from a fixed source tree.
+
+    Nested builders share the outer snapshot. Build a new plan in a fresh
+    scope after any source edit. Do not spawn background tasks in this scope.
+    """
+    token = _snapshot.set(_snapshot.get() or _build_runtime())
+    try:
+        yield
+    finally:
+        _snapshot.reset(token)
 
 
 def _absolute(value: str, name: str) -> str:
@@ -312,8 +336,7 @@ def prepare_run(
         }
         artifacts.append(Artifact(config_path, config_content, config_sha256))
     runtime_path = posixpath.join(run_dir, _RUNTIME_NAME)
-    runtime_content = _runtime_package()
-    runtime_sha256 = _sha256(runtime_content)
+    runtime_content, runtime_sha256 = _snapshot.get() or _build_runtime()
     document["runner_runtime"] = {
         "path": runtime_path,
         "sha256": runtime_sha256,

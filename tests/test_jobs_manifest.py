@@ -13,6 +13,7 @@ from koochak.jobs import (
     Preemptible,
     materialize_config,
     prepare_run,
+    runtime_snapshot,
     stage_run,
 )
 
@@ -33,6 +34,33 @@ def _config(tmp_path: Path) -> Path:
     source = tmp_path / "base.yaml"
     source.write_text("train:\n  max_steps: 10\n  out_dir: old\n")
     return source
+
+
+def test_runtime_snapshot_preserves_manifests_and_expires_on_error(monkeypatch):
+    from koochak.jobs import manifest
+
+    def plan():
+        return [prepare_run(name=f"job-{i}", profile=_profile(), python_args=["-V"],
+                            cwd="/src", run_dir=f"/runs/{i}") for i in range(3)]
+
+    expected = plan()
+    original = manifest._runtime_package
+    builds = []
+
+    def package():
+        builds.append(None)
+        return original() if len(builds) == 1 else b"new source"
+
+    monkeypatch.setattr(manifest, "_runtime_package", package)
+    with pytest.raises(RuntimeError), runtime_snapshot():
+        with runtime_snapshot():
+            assert plan() == expected
+        assert plan() == expected
+        raise RuntimeError
+    assert len(builds) == 1
+    with runtime_snapshot():
+        assert all(a.manifest_sha256 != b.manifest_sha256 for a, b in zip(plan(), expected))
+    assert len(builds) == 2
 
 
 def test_materialize_config_applies_patches(tmp_path: Path) -> None:

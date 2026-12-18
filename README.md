@@ -507,8 +507,15 @@ prepared = prepare_run(
 )
 ```
 
-For a standalone Slurm job, pass backend-native resources to Pazuzu. The adapter
-checks each staging command's `CommandResult.exit_code` before submitting:
+Use `with koochak.jobs.runtime_snapshot():` around a synchronous group of
+`prepare_run` calls on one fixed source tree. Nested builders share one archive
+and digest. Exit the scope before editing source or starting a new plan.
+Outside a scope each call reads the source again.
+
+Scruffy workflows check the full JSON task list before staging. For a
+standalone Slurm job, pass backend-native resources to Pazuzu. The adapter
+checks all file digests in one staging call per job, writes the manifest last
+and checks the command's exit code before submitting:
 
 ```python
 from pazuzu import PazuzuClient, SlurmResources

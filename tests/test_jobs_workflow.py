@@ -105,6 +105,17 @@ def test_workflow_stages_all_runs_before_one_scruffy_call(
     ]
 
 
+def test_invalid_wire_payload_fails_before_any_staging(tmp_path, monkeypatch):
+    run = _run(tmp_path, "first")
+    workflow = PreparedWorkflow("request", "workflow", "project",
+                                (PreparedTask("task", run, _resources()),))
+    monkeypatch.setitem(sys.modules, "scruffy", types.SimpleNamespace(submit_workflow=pytest.fail))
+    monkeypatch.setattr(PreparedWorkflow, "scruffy_tasks", lambda self: [{"bad": object()}])
+    with pytest.raises(TypeError, match="serializable"):
+        submit_scruffy_workflow(workflow, root=tmp_path)
+    assert not Path(run.run_dir).exists()
+
+
 def test_workflow_request_id_is_forwarded_for_client_deduplication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

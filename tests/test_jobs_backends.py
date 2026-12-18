@@ -7,6 +7,7 @@ import io
 import json
 import posixpath
 import shlex
+import subprocess
 import sys
 import types
 import zipfile
@@ -82,23 +83,16 @@ def test_pazuzu_adapter_stages_over_stdin_and_submits_runner(
     assert (runtime.path, manifest.path) == (runtime_path, prepared.manifest_path)
     assert manifest.sha256 == prepared.manifest_sha256
 
-    # The runtime archive must land before the manifest that pins it.
+    # Stage the runtime before the manifest that pins it.
     assert result == "handle"
-    assert len(client.staged) == 2
-    (runtime_command, runtime_stdin, runtime_timeout), (
-        manifest_command,
-        manifest_stdin,
-        manifest_timeout,
-    ) = client.staged
-    runtime_argv = shlex.split(runtime_command)
-    manifest_argv = shlex.split(manifest_command)
-    assert runtime_argv[:3] == [prepared.python, "-I", "-c"]
-    assert runtime_argv[4:] == [runtime.path, runtime.sha256]
-    assert manifest_argv[:3] == [prepared.python, "-I", "-c"]
-    assert manifest_argv[4:] == [manifest.path, manifest.sha256]
-    assert runtime_argv[3] == manifest_argv[3]
-    assert manifest.content.decode() not in manifest_command
-    assert (runtime_timeout, manifest_timeout) == (60, 60)
+    (command, stdin, timeout), = client.staged
+    argv = shlex.split(command)
+    assert argv[:3] == [prepared.python, "-I", "-c"]
+    assert argv[4:] == [runtime.path, runtime.sha256, str(len(runtime.content)),
+                        manifest.path, manifest.sha256, str(len(manifest.content))]
+    assert manifest.content.decode() not in command
+    assert timeout == 60
+    runtime_stdin, manifest_stdin = stdin[:len(runtime.content)], stdin[len(runtime.content):]
 
     assert runtime_stdin == runtime.content
     assert hashlib.sha256(runtime_stdin).hexdigest() == runtime.sha256
@@ -123,6 +117,33 @@ def test_pazuzu_adapter_stages_over_stdin_and_submits_runner(
     ]
     assert client.job.environment == {}
     assert client.job.resources is resources
+
+
+def test_staging_checks_the_batch_before_writing_and_reuses_only_exact_files(tmp_path):
+    from koochak.jobs.backends import _stage_run
+
+    run = _prepared(tmp_path)
+    runtime, manifest = run.artifacts
+
+    class Client:
+        async def run(self, command, *, stdin, timeout):
+            args = shlex.split(command)
+            for bad in (stdin[:-1], stdin + b"x", b"x" + stdin[1:]):
+                assert subprocess.run(args, input=bad, capture_output=True).returncode
+                assert not Path(run.run_dir).exists()
+            Path(run.run_dir).mkdir()
+            Path(runtime.path).write_bytes(b"conflict")
+            assert subprocess.run(args, input=stdin, capture_output=True).returncode
+            assert not Path(manifest.path).exists()
+            assert Path(runtime.path).read_bytes() == b"conflict"
+            Path(runtime.path).unlink()
+            for _ in range(2):
+                subprocess.run(args, input=stdin, check=True)
+                for artifact in run.artifacts:
+                    assert Path(artifact.path).read_bytes() == artifact.content
+            return SimpleNamespace(exit_code=0)
+
+    asyncio.run(_stage_run(Client(), run))
 
 
 def test_pazuzu_staging_failure_does_not_submit(tmp_path, monkeypatch):

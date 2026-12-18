@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
 
-from .manifest import Artifact, PreparedRun, stage_run
+from .manifest import PreparedRun, stage_run
 from .workflow import PreparedWorkflow
 
 _REMOTE_STAGE = """
@@ -18,15 +19,8 @@ import stat
 import sys
 import tempfile
 
-target = pathlib.Path(sys.argv[1])
-expected = sys.argv[2]
-content = sys.stdin.buffer.read()
-if hashlib.sha256(content).hexdigest() != expected:
-    raise SystemExit("artifact digest differs")
-target.parent.mkdir(parents=True, exist_ok=True)
-
-def accept_existing():
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+def accept_existing(target, content):
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(target, flags)
     except OSError as error:
@@ -48,42 +42,51 @@ def accept_existing():
     finally:
         os.close(descriptor)
 
-try:
-    os.lstat(target)
-except FileNotFoundError:
-    pass
-else:
-    accept_existing()
-    raise SystemExit(0)
-descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-try:
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(content)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.chmod(temporary_name, 0o444)
+def stage(target, content):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(target):
+        accept_existing(target, content)
+        return
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
-        os.link(temporary_name, target)
-    except FileExistsError:
-        accept_existing()
-finally:
-    if os.path.exists(temporary_name):
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary_name, 0o444)
+        try:
+            os.link(temporary_name, target)
+        except FileExistsError:
+            accept_existing(target, content)
+    finally:
         os.unlink(temporary_name)
+
+files = []
+for index in range(1, len(sys.argv), 3):
+    target, expected, size = sys.argv[index:index + 3]
+    content = sys.stdin.buffer.read(int(size))
+    if len(content) != int(size) or hashlib.sha256(content).hexdigest() != expected:
+        raise SystemExit("artifact digest differs: " + target)
+    files.append((pathlib.Path(target), content))
+if sys.stdin.buffer.read(1):
+    raise SystemExit("unexpected trailing artifact bytes")
+for target, content in files:
+    stage(target, content)
 """
 
 
-async def _stage_artifact(client: Any, python: str, artifact: Artifact) -> None:
-    command = shlex.join(
-        [python, "-I", "-c", _REMOTE_STAGE, artifact.path, artifact.sha256]
-    )
+async def _stage_run(client: Any, prepared: PreparedRun) -> None:
+    args = [prepared.python, "-I", "-c", _REMOTE_STAGE]
+    for artifact in prepared.artifacts:
+        args.extend([artifact.path, artifact.sha256, str(len(artifact.content))])
     result = await client.run(
-        command,
-        stdin=artifact.content,
+        shlex.join(args),
+        stdin=b"".join(artifact.content for artifact in prepared.artifacts),
         timeout=60,
     )
     if result.exit_code:
         raise RuntimeError(
-            f"failed to stage {artifact.path}: {(result.stderr or result.stdout).strip()}"
+            f"failed to stage {prepared.run_dir}: {(result.stderr or result.stdout).strip()}"
         )
 
 
@@ -107,8 +110,7 @@ async def prepare_pazuzu_job(client: Any, prepared: PreparedRun, *, resources: A
     except ImportError as exc:
         raise RuntimeError("submit_pazuzu requires the optional pazuzu package") from exc
 
-    for artifact in prepared.artifacts:
-        await _stage_artifact(client, prepared.python, artifact)
+    await _stage_run(client, prepared)
     return SlurmJob(
         name=prepared.name,
         argv=prepared.runner_argv(),
@@ -230,6 +232,8 @@ def submit_scruffy_workflow(
             "upgrade with 'pip install --upgrade koochak[scruffy]'"
         ) from exc
 
+    specs = workflow.scruffy_tasks()
+    json.dumps(specs, allow_nan=False)
     for task in workflow.tasks:
         stage_run(task.run)
     return submit_workflow(
@@ -237,5 +241,5 @@ def submit_scruffy_workflow(
         request_id=workflow.request_id,
         workflow_id=workflow.workflow_id,
         project_id=workflow.project_id,
-        tasks=workflow.scruffy_tasks(),
+        tasks=specs,
     )
