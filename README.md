@@ -444,6 +444,16 @@ requirements:
 preflight: [c_compiler, cuda, torch_compile]
 ```
 
+Set `KOOCHAK_COMPILE_STORE` to a private shared directory to reuse compiled
+kernels between jobs. The runner then gives each job an empty node-local folder
+for `TORCHINDUCTOR_CACHE_DIR`, `TRITON_CACHE_DIR` and `TORCH_EXTENSIONS_DIR`,
+overriding those three in the profile. It fills the folder from the store before
+preflight and publishes the new kernels of a workload that succeeds.
+`compile_store` in `preflight.json` records what was reused, added and how long
+that took. A damaged archive or an unusable store costs only compile time. Use one
+directory per locked environment, and leave the variable unset for a run that must
+compile everything itself.
+
 For a multi-task DAG, `submit_scruffy_workflow` stages every `PreparedRun`
 before making one strict `scruffy.submit_workflow(root, request_id,
 workflow_id, project_id, tasks)` call. It does not signature-probe or drop

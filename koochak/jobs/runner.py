@@ -27,6 +27,7 @@ from ..storage.artifact import (
     artifact_publication,
     validate_artifact,
 )
+from .compile_store import STORE_ENV, CompileStore
 from .uv_stage import check_runtime
 
 
@@ -617,13 +618,22 @@ def execute_manifest(manifest_path: str, expected_sha256: str) -> int:
     """Run checks, then execute and account for the declared workload."""
 
     with _EvacuationRelay() as relay:
-        return _execute_manifest(manifest_path, expected_sha256, relay)
+        document = _load_manifest(manifest_path, expected_sha256)
+        store = document["environment"]["environment"]["set"].get(STORE_ENV)
+        kernels = CompileStore(store) if store else None
+        try:
+            return _execute_manifest(document, expected_sha256, relay, kernels)
+        finally:
+            if kernels:
+                kernels.close()
 
 
 def _execute_manifest(
-    manifest_path: str, expected_sha256: str, relay: _EvacuationRelay
+    document: Mapping[str, Any],
+    expected_sha256: str,
+    relay: _EvacuationRelay,
+    kernels: CompileStore | None,
 ) -> int:
-    document = _load_manifest(manifest_path, expected_sha256)
     environment = document["environment"]
     secrets = set(environment["environment"]["secrets"])
     result_path = document["preflight_result_path"]
@@ -637,11 +647,20 @@ def _execute_manifest(
     try:
         preemptible = _preemptible(document)
         clean_environment = build_environment(environment, os.environ)
+        public_environment = {
+            name: value for name, value in clean_environment.items() if name not in secrets
+        }
+        if kernels:
+            clean_environment.update(kernels.variables)
         os.environ.clear()
         os.environ.update(clean_environment)
         for directory in environment["environment"]["create_directories"]:
             Path(directory).mkdir(parents=True, exist_ok=True)
         _verify_config(document)
+        if kernels:
+            _progress(environment, "compile_store")
+            kernels.restore()
+            result["compile_store"] = kernels.report
         _progress(environment, "requirements")
         observed = _requirements(environment)
         completed = []
@@ -650,9 +669,6 @@ def _execute_manifest(
             _PREFLIGHTS[check]()
             completed.append(check)
         _progress(environment, "checks_passed")
-        public_environment = {
-            name: value for name, value in clean_environment.items() if name not in secrets
-        }
         result.update(
             state="passed",
             checks=completed,
@@ -676,6 +692,8 @@ def _execute_manifest(
         runtime_path=document["runner_runtime"]["path"],
         runtime_sha256=document["runner_runtime"]["sha256"],
     )
+    if kernels and not child_returncode:  # a stopped compiler can leave half a library behind
+        kernels.publish()
     if child_returncode:
         evacuated = preemptible and child_returncode == EVACUATION_EXIT_CODE
         result.update(
