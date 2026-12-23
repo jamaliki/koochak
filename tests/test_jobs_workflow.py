@@ -168,6 +168,43 @@ def test_workflow_staging_failure_admits_no_tasks(
     assert not called
 
 
+def test_one_failed_write_among_many_waits_for_the_rest_and_admits_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = [_run(tmp_path, f"task-{index}") for index in range(12)]
+    workflow = PreparedWorkflow(
+        request_id="request/many",
+        workflow_id="workflow-many",
+        project_id="project",
+        tasks=tuple(PreparedTask(f"task-{index}", run, _resources()) for index, run in enumerate(runs)),
+    )
+    staged: list[str] = []
+    stage = backends.stage_run
+
+    def flaky(run):
+        if run is runs[3]:
+            raise OSError("stage failed")
+        stage(run)
+        staged.append(run.name)
+
+    module = types.ModuleType("scruffy")
+    module.submit_workflow = pytest.fail  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "scruffy", module)
+    monkeypatch.setattr(backends, "stage_run", flaky)
+    with pytest.raises(OSError, match="stage failed"):
+        submit_scruffy_workflow(workflow, root=tmp_path / "queue")
+    before = list(staged)
+    assert all(Path(run.manifest_path).is_file() for run in runs if run.name in before)
+
+    calls: list[dict] = []
+    monkeypatch.setattr(backends, "stage_run", stage)
+    module.submit_workflow = lambda _root, **kwargs: calls.append(kwargs) or {"state": "submitted"}  # type: ignore[attr-defined]
+    submit_scruffy_workflow(workflow, root=tmp_path / "queue")  # an identical retry accepts the files already there
+    assert staged == before and len(calls) == 1
+    assert [task["task_id"] for task in calls[0]["tasks"]] == [f"task-{index}" for index in range(12)]
+    assert all(Path(run.manifest_path).is_file() for run in runs)
+
+
 def test_workflow_is_immutable_and_recovery_is_preserved_for_strict_client() -> None:
     run = _run(Path("/tmp"), "workflow-immutable")
     task = PreparedTask(

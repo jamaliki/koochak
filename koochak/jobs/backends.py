@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from concurrent.futures import ThreadPoolExecutor
 from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
@@ -234,8 +235,10 @@ def submit_scruffy_workflow(
 
     specs = workflow.scruffy_tasks()
     json.dumps(specs, allow_nan=False)
-    for task in workflow.tasks:
-        stage_run(task.run)
+    # Each file costs a few round trips on a shared filesystem. Leaving the pool
+    # waits for every write and raises the first failure before the API call.
+    with ThreadPoolExecutor(min(8, len(workflow.tasks))) as pool:
+        list(pool.map(stage_run, [task.run for task in workflow.tasks]))
     return submit_workflow(
         Path(root),
         request_id=workflow.request_id,
